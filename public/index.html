@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>br#tlyrics</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body data-style="brat" data-hud="shown">
+    <main aria-live="polite">
+      <div class="brat-box" id="brat-box">
+        <div class="stage" id="stage"></div>
+      </div>
+    </main>
+
+    <div class="hud">
+      <span class="pill">
+        <span class="swatch"></span>
+        <span id="color-label">white (1/9)</span>
+        <span>·</span>
+        <span id="style-label">brat</span>
+        <span>·</span>
+        <span id="source-label">live</span>
+        <span id="track-sep" hidden>·</span>
+        <span class="track-label" id="track-label" hidden></span>
+      </span>
+      <span class="pill">
+        <span><span class="kbd">z</span> bg</span>
+        <span><span class="kbd">bksp</span> b/w</span>
+        <span><span class="kbd">s</span> style</span>
+        <span><span class="kbd">t</span> title</span>
+        <span><span class="kbd">[ ]</span> sync</span>
+        <span><span class="kbd">f</span> full</span>
+        <span><span class="kbd">d</span> demo</span>
+        <span><span class="kbd">h</span> hud</span>
+      </span>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
