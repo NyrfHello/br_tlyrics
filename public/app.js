@@ -1,127 +1,145 @@
-import { BG_COLORS, WHITE_INDEX, BLACK_INDEX, IDLE_MODES } from './constants.js';
-import { applyBackground, setHudMeta, refitText, showText, toggleStyle, toggleHud } from './display.js';
-import { initDemo, startDemoParagraph, stopDemo, toggleDemoPlay, jumpDemoParagraph } from './demo.js';
-import { hasLivePlayer, getCurrentTrackId, getLiveDisplay, pollLiveState } from './live.js';
+import { bgcolors, whiteindex, blackindex, idlemodes, textmodes } from './constants.js';
+import { applybackground, sethudmeta, refittext, showtext, togglestyle, togglehud } from './display.js';
+import { initdemo, startdemoparagraph, stopdemo, toggledemoplay, jumpdemoparagraph } from './demo.js';
+import { hasliveplayer, isserveroffline, getcurrenttrackid, getlivedisplay, polllivestate } from './live.js';
 
-const OFFSET_STORAGE_KEY = 'bratlyrics.offsets.v1';
+const offsetstoragekey = 'bratlyrics.offsets.v1';
+const maxoffsetms = 30000;
 
-let bgIndex = WHITE_INDEX;
-let autoBw = false;
-let idleModeIndex = 0;
-let forceDemo = false;
-let lastLyricBlockKey = null;
-let wasUsingDemo = true;
-let syncOffsets = loadSyncOffsets();
+let bgindex = whiteindex;
+let autobw = false;
+let idlemodeindex = 0;
+let textmodeindex = 0;
+let forcedemo = false;
+let lastlyricblockkey = null;
+let wasusingdemo = true;
+let hudbeforefullscreen = 'shown';
+let syncoffsets = loadsyncoffsets();
 
-function loadSyncOffsets() {
+function loadsyncoffsets() {
   try {
-    const raw = localStorage.getItem(OFFSET_STORAGE_KEY);
+    const raw = localStorage.getItem(offsetstoragekey);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') return parsed;
   } catch (err) {
-    console.warn('Could not read saved sync offsets:', err.message);
+    console.warn('could not read saved sync offsets:', err.message);
   }
   return {};
 }
 
-function getCurrentOffset() {
-  const trackId = getCurrentTrackId();
-  if (!trackId || !Object.hasOwn(syncOffsets, trackId)) {
+function getcurrentoffset() {
+  const trackid = getcurrenttrackid();
+  if (!trackid || !Object.hasOwn(syncoffsets, trackid)) {
     return 0;
   }
-  return Number(syncOffsets[trackId]) || 0;
+  return Number(syncoffsets[trackid]) || 0;
 }
 
-function changeSyncOffset(deltaMs) {
-  const trackId = getCurrentTrackId();
-  if (!trackId) return;
+function changesyncoffset(deltams) {
+  const trackid = getcurrenttrackid();
+  if (!trackid) return;
 
-  let nextOffset = getCurrentOffset() + deltaMs;
-  if (deltaMs === 0) {
-    nextOffset = 0;
+  let nextoffset = Math.max(-maxoffsetms, Math.min(maxoffsetms, getcurrentoffset() + deltams));
+  if (deltams === 0) {
+    nextoffset = 0;
   }
 
-  if (nextOffset === 0) {
-    delete syncOffsets[trackId];
+  if (nextoffset === 0) {
+    delete syncoffsets[trackid];
   } else {
-    syncOffsets[trackId] = nextOffset;
+    syncoffsets[trackid] = nextoffset;
   }
 
   try {
-    localStorage.setItem(OFFSET_STORAGE_KEY, JSON.stringify(syncOffsets));
+    localStorage.setItem(offsetstoragekey, JSON.stringify(syncoffsets));
   } catch (err) {
-    console.warn('Could not save sync offsets:', err.message);
+    console.warn('could not save sync offsets:', err.message);
   }
 }
 
-function isUsingDemo() {
-  return forceDemo || !hasLivePlayer();
+function isusingdemo() {
+  return forcedemo || !hasliveplayer();
 }
 
-function swapWhiteBlack() {
-  if (BG_COLORS[bgIndex].name === 'white') {
-    bgIndex = BLACK_INDEX;
+function swapwhiteblack() {
+  if (bgcolors[bgindex].name === 'white') {
+    bgindex = blackindex;
   } else {
-    bgIndex = WHITE_INDEX;
+    bgindex = whiteindex;
   }
-  applyBackground(bgIndex, autoBw);
+  applybackground(bgindex, autobw);
 }
 
-// When auto b/w mode is on, swap white/black whenever a new lyric block starts
-function checkAutoBwSwap(blockKey) {
-  if (!blockKey || blockKey === lastLyricBlockKey) return;
-  const hadPrevious = lastLyricBlockKey !== null;
-  lastLyricBlockKey = blockKey;
-  if (autoBw && hadPrevious) {
-    swapWhiteBlack();
+// when auto b/w mode is on, swap white/black whenever a new lyric block starts
+function checkautobwswap(blockkey) {
+  if (!blockkey || blockkey === lastlyricblockkey) return;
+  const hadprevious = lastlyricblockkey !== null;
+  lastlyricblockkey = blockkey;
+  if (autobw && hadprevious) {
+    swapwhiteblack();
   }
 }
 
-function updateLoop(now) {
-  if (!isUsingDemo()) {
-    const display = getLiveDisplay(now, IDLE_MODES[idleModeIndex], getCurrentOffset());
+function updateloop() {
+  if (!isusingdemo()) {
+    const display = getlivedisplay(performance.now(), idlemodes[idlemodeindex], getcurrentoffset());
     if (display) {
-      setHudMeta(display.source, display.hudTrack);
-      checkAutoBwSwap(display.blockKey);
-      showText(display.text, display.single);
+      sethudmeta(display.source, display.hudtrack);
+      checkautobwswap(display.blockkey);
+      showtext(display.text, display.single);
     }
   }
-  requestAnimationFrame(updateLoop);
+  requestAnimationFrame(updateloop);
 }
 
-function handlePollUpdate() {
-  const usingDemoNow = isUsingDemo();
-  if (!usingDemoNow) {
-    stopDemo();
-  } else if (!wasUsingDemo) {
-    setHudMeta('demo', '');
-    startDemoParagraph();
+function handlepollupdate() {
+  const usingdemonow = isusingdemo();
+  if (usingdemonow !== wasusingdemo) {
+    lastlyricblockkey = null;
+  }
+  if (!usingdemonow) {
+    stopdemo();
+  } else if (!wasusingdemo) {
+    sethudmeta('demo', forcedemo ? '' : 'no player running');
+    startdemoparagraph();
   } else {
-    setHudMeta('demo', forceDemo ? '' : 'no player running');
+    sethudmeta('demo', forcedemo ? '' : 'no player running');
   }
-  wasUsingDemo = usingDemoNow;
+  wasusingdemo = usingdemonow;
 }
 
-function handlePollOffline() {
-  if (isUsingDemo()) {
-    setHudMeta('demo', 'server offline');
+function handlepolloffline() {
+  if (isusingdemo()) {
+    sethudmeta('demo', 'server offline');
+  } else if (isserveroffline()) {
+    sethudmeta('offline', '');
   }
 }
 
-function toggleFullscreen() {
+function togglefullscreen() {
   if (!document.fullscreenElement) {
     document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch((err) => {
-      console.warn('Fullscreen failed:', err.message);
+      console.warn('fullscreen failed:', err.message);
     });
   } else {
     document.exitFullscreen().catch((err) => {
-      console.warn('Exit fullscreen failed:', err.message);
+      console.warn('exit fullscreen failed:', err.message);
     });
   }
 }
 
-function handleKeyDown(event) {
+function handlefullscreenchange() {
+  if (document.fullscreenElement) {
+    hudbeforefullscreen = document.body.dataset.hud || 'shown';
+    document.body.dataset.hud = 'hidden';
+  } else {
+    document.body.dataset.hud = hudbeforefullscreen;
+  }
+  refittext();
+}
+
+function handlekeydown(event) {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
 
   const target = event.target;
@@ -136,72 +154,79 @@ function handleKeyDown(event) {
 
   if (key === 'z') {
     if (event.repeat) return;
-    autoBw = false;
-    bgIndex = (bgIndex + 1) % BG_COLORS.length;
-    applyBackground(bgIndex, autoBw);
+    autobw = false;
+    bgindex = (bgindex + 1) % bgcolors.length;
+    applybackground(bgindex, autobw);
   } else if (event.key === 'Backspace') {
     event.preventDefault();
     if (event.repeat) return;
-    autoBw = !autoBw;
-    const colorName = BG_COLORS[bgIndex].name;
-    if (autoBw && colorName !== 'white' && colorName !== 'black') {
-      bgIndex = WHITE_INDEX;
+    autobw = !autobw;
+    const colorname = bgcolors[bgindex].name;
+    if (autobw && colorname !== 'white' && colorname !== 'black') {
+      bgindex = whiteindex;
     }
-    applyBackground(bgIndex, autoBw);
+    applybackground(bgindex, autobw);
   } else if (key === 's') {
     if (event.repeat) return;
-    toggleStyle();
+    togglestyle();
   } else if (key === 't') {
     if (event.repeat) return;
-    idleModeIndex = (idleModeIndex + 1) % IDLE_MODES.length;
+    idlemodeindex = (idlemodeindex + 1) % idlemodes.length;
+  } else if (key === 'l') {
+    if (event.repeat) return;
+    textmodeindex = (textmodeindex + 1) % textmodes.length;
+    lastlyricblockkey = null;
+    if (!forcedemo) {
+      polllivestate(textmodes[textmodeindex], handlepollupdate, handlepolloffline);
+    }
   } else if (key === 'f') {
     event.preventDefault();
     if (event.repeat) return;
-    toggleFullscreen();
+    togglefullscreen();
   } else if (key === 'd') {
     if (event.repeat) return;
-    forceDemo = !forceDemo;
-    handlePollUpdate();
+    forcedemo = !forcedemo;
+    handlepollupdate();
   } else if (key === 'h') {
     if (event.repeat) return;
-    toggleHud();
-  } else if (event.key === '[') {
-    changeSyncOffset(-100);
-  } else if (event.key === ']') {
-    changeSyncOffset(100);
-  } else if (event.key === '\\') {
-    changeSyncOffset(0);
-  } else if (isUsingDemo()) {
+    togglehud();
+  } else if (key === '[') {
+    changesyncoffset(-100);
+  } else if (key === ']') {
+    changesyncoffset(100);
+  } else if (key === '\\') {
+    changesyncoffset(0);
+  } else if (isusingdemo()) {
     if (event.code === 'Space') {
       event.preventDefault();
       if (event.repeat) return;
-      toggleDemoPlay();
+      toggledemoplay();
     } else if (event.key === 'ArrowRight') {
-      jumpDemoParagraph(1);
+      jumpdemoparagraph(1);
     } else if (event.key === 'ArrowLeft') {
-      jumpDemoParagraph(-1);
+      jumpdemoparagraph(-1);
     } else if (key === 'r') {
-      startDemoParagraph();
+      startdemoparagraph();
     }
   }
 }
 
-initDemo({
-  isActive: isUsingDemo,
-  onText: (text) => showText(text, null),
-  onParagraph: checkAutoBwSwap,
+initdemo({
+  isactive: isusingdemo,
+  ontext: (text) => showtext(text, null),
+  onparagraph: checkautobwswap,
 });
 
-document.addEventListener('keydown', handleKeyDown);
-window.addEventListener('resize', refitText);
-document.addEventListener('fullscreenchange', refitText);
+document.addEventListener('keydown', handlekeydown);
+window.addEventListener('resize', refittext);
+document.addEventListener('fullscreenchange', handlefullscreenchange);
 if (document.fonts && document.fonts.ready) {
-  document.fonts.ready.then(refitText);
+  document.fonts.ready.then(refittext);
 }
 
-applyBackground(bgIndex, autoBw);
-setHudMeta('demo', 'connecting');
-startDemoParagraph();
-pollLiveState(handlePollUpdate, handlePollOffline);
-setInterval(() => pollLiveState(handlePollUpdate, handlePollOffline), 200);
-requestAnimationFrame(updateLoop);
+applybackground(bgindex, autobw);
+sethudmeta('demo', 'connecting');
+startdemoparagraph();
+polllivestate(textmodes[textmodeindex], handlepollupdate, handlepolloffline);
+setInterval(() => polllivestate(textmodes[textmodeindex], handlepollupdate, handlepolloffline), 200);
+requestAnimationFrame(updateloop);

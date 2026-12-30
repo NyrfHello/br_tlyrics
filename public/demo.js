@@ -1,75 +1,88 @@
-import { DEMO_PARAGRAPHS } from './constants.js';
+import { demoparagraphs } from './constants.js';
 
-let paraIndex = 0;
-let wordIndex = 0;
+let paraindex = 0;
+let wordindex = 0;
 let playing = true;
-let timerId = null;
-let currentWords = [];
+let timerid = null;
+let timerendat = 0;
+let remainingms = 0;
+let currentwords = [];
 let callbacks = null;
 
-function getWordDelay(word) {
+function getworddelay(word) {
   const delay = 150 + word.length * 32;
   return Math.min(460, Math.max(200, delay));
 }
 
-export function stopDemo() {
-  if (timerId !== null) {
-    clearTimeout(timerId);
-    timerId = null;
+export function stopdemo() {
+  if (timerid !== null) {
+    clearTimeout(timerid);
+    timerid = null;
   }
 }
 
-function showNextWord() {
-  stopDemo();
-  if (!playing || !callbacks || !callbacks.isActive()) return;
+function shownextword() {
+  stopdemo();
+  if (!playing || !callbacks || !callbacks.isactive()) return;
 
-  if (wordIndex < currentWords.length) {
-    const word = currentWords[wordIndex];
-    wordIndex += 1;
-    callbacks.onText(currentWords.slice(0, wordIndex).join(' '));
+  if (wordindex < currentwords.length) {
+    const word = currentwords[wordindex];
+    wordindex += 1;
+    callbacks.ontext(currentwords.slice(0, wordindex).join(' '));
 
-    let waitMs = getWordDelay(word);
-    if (wordIndex === currentWords.length) {
-      waitMs += 1300;
+    let waitms = getworddelay(word);
+    if (wordindex === currentwords.length) {
+      waitms += 1300;
     }
-    timerId = setTimeout(showNextWord, waitMs);
+    remainingms = waitms;
+    timerendat = performance.now() + waitms;
+    timerid = setTimeout(shownextword, waitms);
     return;
   }
 
-  paraIndex = (paraIndex + 1) % DEMO_PARAGRAPHS.length;
-  startDemoParagraph();
+  paraindex = (paraindex + 1) % demoparagraphs.length;
+  startdemoparagraph();
 }
 
-export function initDemo(options) {
+export function initdemo(options) {
   callbacks = options;
 }
 
-export function startDemoParagraph() {
-  stopDemo();
+export function startdemoparagraph() {
+  stopdemo();
   if (!callbacks) return;
 
-  callbacks.onParagraph(`demo::${paraIndex}`);
-  currentWords = DEMO_PARAGRAPHS[paraIndex].split(/\s+/).filter(Boolean);
-  wordIndex = 0;
+  callbacks.onparagraph(`demo::${paraindex}`);
+  currentwords = demoparagraphs[paraindex].split(/\s+/).filter(Boolean);
+  wordindex = 0;
+  remainingms = 0;
 
   if (playing) {
-    showNextWord();
+    shownextword();
   } else {
-    wordIndex = currentWords.length > 0 ? 1 : 0;
-    callbacks.onText(currentWords.slice(0, wordIndex).join(' '));
+    wordindex = currentwords.length > 0 ? 1 : 0;
+    callbacks.ontext(currentwords.slice(0, wordindex).join(' '));
   }
 }
 
-export function toggleDemoPlay() {
+export function toggledemoplay() {
   playing = !playing;
   if (playing) {
-    showNextWord();
+    if (remainingms > 0) {
+      timerendat = performance.now() + remainingms;
+      timerid = setTimeout(shownextword, remainingms);
+    } else {
+      shownextword();
+    }
   } else {
-    stopDemo();
+    if (timerid !== null) {
+      remainingms = Math.max(0, timerendat - performance.now());
+    }
+    stopdemo();
   }
 }
 
-export function jumpDemoParagraph(delta) {
-  paraIndex = (paraIndex + delta + DEMO_PARAGRAPHS.length) % DEMO_PARAGRAPHS.length;
-  startDemoParagraph();
+export function jumpdemoparagraph(delta) {
+  paraindex = (paraindex + delta + demoparagraphs.length) % demoparagraphs.length;
+  startdemoparagraph();
 }

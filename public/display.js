@@ -1,69 +1,69 @@
-import { BG_COLORS } from './constants.js';
+import { bgcolors } from './constants.js';
 
 const root = document.documentElement;
 const body = document.body;
 const box = document.getElementById('brat-box');
 const stage = document.getElementById('stage');
-const colorLabel = document.getElementById('color-label');
-const styleLabel = document.getElementById('style-label');
-const sourceLabel = document.getElementById('source-label');
-const trackSep = document.getElementById('track-sep');
-const trackLabel = document.getElementById('track-label');
+const colorlabel = document.getElementById('color-label');
+const stylelabel = document.getElementById('style-label');
+const sourcelabel = document.getElementById('source-label');
+const tracksep = document.getElementById('track-sep');
+const tracklabel = document.getElementById('track-label');
 
-// Remember last drawn values so we don't redo DOM work every frame
-let lastText = null;
-let lastSingle = null;
-let lastFontSize = null;
-let lastHudSource = null;
-let lastHudTrack = null;
+// remember last drawn values so we don't redo dom work every frame
+let lasttext = null;
+let lastsingle = null;
+let lastfontsize = null;
+let lasthudsource = null;
+let lasthudtrack = null;
 
-// Hidden copy of stage used to find the right font size without flickering the screen
+// hidden copy of stage used to find the right font size without flickering the screen
 const measure = document.createElement('div');
 measure.className = 'stage stage-measure';
 measure.setAttribute('aria-hidden', 'true');
 document.body.appendChild(measure);
 
-export function applyBackground(index, autoBw) {
-  const theme = BG_COLORS[index];
+export function applybackground(index, autobw) {
+  const theme = bgcolors[index];
   root.style.setProperty('--bg', theme.bg);
   root.style.setProperty('--ink', theme.ink);
   root.style.setProperty('--outline', theme.outline);
-  root.style.setProperty('--hud-bg', theme.hudBg);
-  root.style.setProperty('--hud-ink', theme.hudInk);
+  root.style.setProperty('--hud-bg', theme.hudbg);
+  root.style.setProperty('--hud-ink', theme.hudink);
 
-  if (autoBw) {
-    colorLabel.textContent = `${theme.name} · auto b/w`;
+  if (autobw) {
+    colorlabel.textContent = `${theme.name} · auto b/w`;
   } else {
-    colorLabel.textContent = `${theme.name} (${index + 1}/${BG_COLORS.length})`;
+    colorlabel.textContent = `${theme.name} (${index + 1}/${bgcolors.length})`;
   }
 }
 
-export function setHudMeta(source, trackText) {
-  if (source === lastHudSource && trackText === lastHudTrack) return;
-  lastHudSource = source;
-  lastHudTrack = trackText;
-  sourceLabel.textContent = source;
+export function sethudmeta(source, tracktext) {
+  if (source === lasthudsource && tracktext === lasthudtrack) return;
+  lasthudsource = source;
+  lasthudtrack = tracktext;
+  sourcelabel.textContent = source;
 
-  if (trackText) {
-    trackSep.hidden = false;
-    trackLabel.hidden = false;
-    trackLabel.textContent = trackText;
+  if (tracktext) {
+    tracksep.hidden = false;
+    tracklabel.hidden = false;
+    tracklabel.textContent = tracktext;
   } else {
-    trackSep.hidden = true;
-    trackLabel.hidden = true;
-    trackLabel.textContent = '';
+    tracksep.hidden = true;
+    tracklabel.hidden = true;
+    tracklabel.textContent = '';
   }
 }
 
-function findBestFontSize(text, isSingleWord) {
+function findbestfontsize(text, issingleword) {
   if (!text) return null;
   const padding = 40;
-  const maxW = box.clientWidth - padding;
-  const maxH = box.clientHeight - padding;
-  if (maxW <= 0 || maxH <= 0) return null;
+  const maxw = box.clientWidth - padding;
+  const maxh = box.clientHeight - padding;
+  if (maxw <= 0 || maxh <= 0) return null;
 
-  measure.classList.toggle('single', isSingleWord);
-  measure.style.width = `${maxW}px`;
+  measure.classList.toggle('single', issingleword);
+  measure.style.width = `${maxw}px`;
   if (body.dataset.style === 'outline') {
     measure.style.webkitTextStroke = '0.12em var(--outline)';
   } else {
@@ -71,61 +71,65 @@ function findBestFontSize(text, isSingleWord) {
   }
   measure.textContent = text;
 
-  let minSize = 18;
-  let maxSize = Math.max(minSize, Math.floor(maxW * 0.36));
-  let bestSize = minSize;
+  let minsize = 18;
+  let maxsize = Math.max(minsize, Math.floor(maxw * 0.36));
+  let bestsize = minsize;
 
-  while (minSize <= maxSize) {
-    const mid = Math.floor((minSize + maxSize) / 2);
+  while (minsize <= maxsize) {
+    const mid = Math.floor((minsize + maxsize) / 2);
     measure.style.fontSize = `${mid}px`;
-    if (measure.scrollHeight <= maxH && measure.scrollWidth <= maxW) {
-      bestSize = mid;
-      minSize = mid + 1;
+    if (measure.scrollHeight <= maxh && measure.scrollWidth <= maxw) {
+      bestsize = mid;
+      minsize = mid + 1;
     } else {
-      maxSize = mid - 1;
+      maxsize = mid - 1;
     }
   }
 
-  return bestSize;
+  return bestsize;
 }
 
-export function refitText() {
-  if (!lastText) return;
-  const size = findBestFontSize(lastText, lastSingle);
-  if (size !== null && size !== lastFontSize) {
-    lastFontSize = size;
+export function refittext() {
+  if (!lasttext) return;
+  const size = findbestfontsize(lasttext, lastsingle);
+  if (size !== null && size !== lastfontsize) {
+    lastfontsize = size;
     stage.style.fontSize = `${size}px`;
   }
 }
 
-export function showText(text, forceSingle) {
+export function showtext(text, forcesingle) {
   const words = text ? text.split(/\s+/).filter(Boolean) : [];
-  let isSingle = words.length <= 1;
-  if (forceSingle !== null && forceSingle !== undefined) {
-    isSingle = forceSingle;
+  let issingle = words.length <= 1;
+  if (forcesingle !== null && forcesingle !== undefined) {
+    issingle = forcesingle;
   }
 
-  if (text === lastText && isSingle === lastSingle) return;
+  if (text === lasttext && issingle === lastsingle) return;
 
-  const size = findBestFontSize(text, isSingle);
-  lastText = text;
-  lastSingle = isSingle;
-  stage.classList.toggle('single', isSingle);
+  const size = findbestfontsize(text, issingle);
+  stage.classList.toggle('single', issingle);
   if (size !== null) {
-    lastFontSize = size;
+    lasttext = text;
+    lastsingle = issingle;
+    lastfontsize = size;
     stage.style.fontSize = `${size}px`;
+    stage.textContent = text;
+  } else if (!text) {
+    lasttext = '';
+    lastsingle = issingle;
+    stage.textContent = '';
   }
-  stage.textContent = text;
 }
 
-export function toggleStyle() {
-  const nextStyle = body.dataset.style === 'brat' ? 'outline' : 'brat';
-  body.dataset.style = nextStyle;
-  styleLabel.textContent = nextStyle;
-  refitText();
+export function togglestyle() {
+  const nextstyle = body.dataset.style === 'brat' ? 'outline' : 'brat';
+  body.dataset.style = nextstyle;
+  stylelabel.textContent = nextstyle;
+  refittext();
 }
 
-export function toggleHud() {
+export function togglehud() {
   if (body.dataset.hud === 'shown') {
     body.dataset.hud = 'hidden';
   } else {

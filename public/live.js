@@ -1,229 +1,306 @@
-import { MUSIC_NOTE } from './constants.js';
+import { musicnote } from './constants.js';
 
-let liveState = null;
-let liveTrackId = null;
-let livePosMs = 0;
-let liveSyncedAt = 0;
-let lastRawServerPos = null;
-let lastFreshTickAt = 0;
-let pollInFlight = false;
+let livestate = null;
+let livetrackid = null;
+let liveposms = 0;
+let livesyncedat = 0;
+let lastrawserverpos = null;
+let lastfreshtickat = 0;
+let lastbootid = null;
+let lastseq = 0;
+let pollinflight = false;
+let pendingpoll = null;
+let consecutiveerrors = 0;
+let serveroffline = false;
 
-export function hasLivePlayer() {
-  return Boolean(liveState && liveState.hasPlayer);
+export function hasliveplayer() {
+  return Boolean(livestate && livestate.hasplayer);
 }
 
-export function getCurrentTrackId() {
-  if (!liveState || !liveState.hasPlayer || !liveState.track) {
+export function isserveroffline() {
+  return serveroffline;
+}
+
+export function getcurrenttrackid() {
+  if (!livestate || !livestate.hasplayer || !livestate.track) {
     return '';
   }
-  return liveState.track.id || '';
+  return livestate.track.id || '';
 }
 
-function getLivePositionMs(now) {
-  if (!liveState || liveState.status !== 'Playing') {
-    return livePosMs;
+function getlivepositionms(now) {
+  if (!livestate || livestate.status !== 'Playing' || serveroffline) {
+    return liveposms;
   }
-  const passed = Math.max(0, now - liveSyncedAt);
-  return livePosMs + passed;
+  const passed = Math.max(0, now - livesyncedat);
+  return liveposms + passed;
 }
 
-function getFallbackSymbol(idleMode) {
-  if (idleMode === 'dots') {
+function getfallbacksymbol(idlemode) {
+  if (idlemode === 'dots') {
     return '...';
   }
-  return MUSIC_NOTE;
+  return musicnote;
 }
 
-function formatSourceLabel(lyrics, syncOffsetMs) {
+function formatsourcelabel(lyrics, syncoffsetms) {
   let label = lyrics.source || 'live';
-  if (lyrics.wordSynced) {
+  if (lyrics.wordsynced) {
     label += ' · word';
   }
-  if (syncOffsetMs !== 0) {
-    const sign = syncOffsetMs > 0 ? '+' : '';
-    label += ` ${sign}${syncOffsetMs}ms`;
+  if (lyrics.textmode === 'romaji') {
+    label += ' · romaji';
+  } else if (lyrics.textmode === 'translation') {
+    label += lyrics.quotafinished ? ' · en (limit)' : ' · en';
+  }
+  if (serveroffline) {
+    label += ' · offline';
+  }
+  if (syncoffsetms !== 0) {
+    const sign = syncoffsetms > 0 ? '+' : '';
+    label += ` ${sign}${syncoffsetms}ms`;
   }
   return label;
 }
 
-export function getLiveDisplay(now, idleMode, syncOffsetMs) {
-  if (!hasLivePlayer()) return null;
+function findunsyncedparagraph(paragraphs, posms, durationms) {
+  let totalwords = 0;
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    totalwords += Math.max(1, paragraphs[i].words.length);
+  }
+  const duration = durationms > 0 ? durationms : totalwords * 600;
+  const target = Math.min(totalwords, Math.max(0, (posms / duration) * totalwords));
+  let seen = 0;
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    seen += Math.max(1, paragraphs[i].words.length);
+    if (target < seen) {
+      return i;
+    }
+  }
+  return paragraphs.length - 1;
+}
 
-  const posMs = Math.max(0, getLivePositionMs(now) + syncOffsetMs);
-  const track = liveState.track || {};
+export function getlivedisplay(now, idlemode, syncoffsetms) {
+  if (!hasliveplayer()) return null;
+
+  const posms = Math.max(0, getlivepositionms(now) + syncoffsetms);
+  const track = livestate.track || {};
   const title = track.title || '';
   const artist = track.artist || '';
-  const showTitle = idleMode === 'title';
-  const fallback = getFallbackSymbol(idleMode);
-  const lyrics = liveState.lyrics;
+  const showtitle = idlemode === 'title';
+  const fallback = getfallbacksymbol(idlemode);
+  const lyrics = livestate.lyrics;
 
-  let hudTrack = '';
-  if (showTitle) {
-    hudTrack = artist ? `${title} — ${artist}` : title;
+  let hudtrack = '';
+  if (showtitle) {
+    hudtrack = artist ? `${title} — ${artist}` : title;
   }
 
-  // 1. Lyrics are still loading
+  // 1. lyrics are still loading
   if (!lyrics || lyrics.status === 'loading') {
     return {
-      source: 'loading',
-      hudTrack: hudTrack,
-      text: showTitle && title ? title : 'loading',
+      source: serveroffline ? 'offline' : 'loading',
+      hudtrack: hudtrack,
+      text: showtitle && title ? title : 'loading',
       single: null,
-      blockKey: null,
+      blockkey: null,
     };
   }
 
-  // 2. Instrumental or no lyrics found
+  // 2. instrumental or no lyrics found
   if (lyrics.status === 'none' || !lyrics.paragraphs || lyrics.paragraphs.length === 0) {
     return {
-      source: 'no lyrics',
-      hudTrack: hudTrack,
+      source: serveroffline ? 'no lyrics · offline' : 'no lyrics',
+      hudtrack: hudtrack,
       text: fallback,
       single: true,
-      blockKey: null,
+      blockkey: null,
     };
   }
 
-  const source = formatSourceLabel(lyrics, syncOffsetMs);
+  const source = formatsourcelabel(lyrics, syncoffsetms);
   const paragraphs = lyrics.paragraphs;
 
-  // 3. Plain unsynced lyrics: spread paragraphs evenly across the song length
+  // 3. plain unsynced lyrics: spread paragraphs proportionally by word count
   if (!lyrics.synced) {
-    const duration = liveState.durationMs > 0 ? liveState.durationMs : paragraphs.length * 6000;
-    const ratio = posMs / duration;
-    const index = Math.min(paragraphs.length - 1, Math.floor(ratio * paragraphs.length));
-
-    const plainWords = [];
+    const index = findunsyncedparagraph(paragraphs, posms, livestate.durationms);
+    const plainwords = [];
     for (let i = 0; i < paragraphs[index].words.length; i += 1) {
-      plainWords.push(paragraphs[index].words[i].text);
+      plainwords.push(paragraphs[index].words[i].text);
     }
     return {
       source: source,
-      hudTrack: hudTrack,
-      text: plainWords.join(' '),
+      hudtrack: hudtrack,
+      text: plainwords.join(' '),
       single: null,
-      blockKey: `${track.id || ''}::u::${index}`,
+      blockkey: `${track.id || ''}::u::${index}`,
     };
   }
 
-  // 4. Intro before the first lyric starts
-  if (posMs < paragraphs[0].startMs) {
-    if (showTitle && title) {
-      return { source: source, hudTrack: hudTrack, text: title, single: null, blockKey: null };
+  // 4. intro before the first lyric starts
+  if (posms < paragraphs[0].startms) {
+    if (showtitle && title) {
+      return { source: source, hudtrack: hudtrack, text: title, single: null, blockkey: null };
     }
-    return { source: source, hudTrack: hudTrack, text: fallback, single: true, blockKey: null };
+    return { source: source, hudtrack: hudtrack, text: fallback, single: true, blockkey: null };
   }
 
-  // 5. Find the current paragraph
-  let activeIndex = 0;
-  for (let i = 0; i < paragraphs.length; i += 1) {
-    if (paragraphs[i].startMs <= posMs) {
-      activeIndex = i;
-    } else {
-      break;
+  // 5. find the latest paragraph whose startms has arrived (scan all so out-of-order data never locks)
+  let activeindex = 0;
+  let beststart = paragraphs[0].startms;
+  for (let i = 1; i < paragraphs.length; i += 1) {
+    if (paragraphs[i].startms <= posms && paragraphs[i].startms >= beststart) {
+      activeindex = i;
+      beststart = paragraphs[i].startms;
     }
   }
 
-  const active = paragraphs[activeIndex];
-  const next = paragraphs[activeIndex + 1];
+  const active = paragraphs[activeindex];
+  const next = paragraphs[activeindex + 1];
 
-  // 6. Instrumental break (skip tiny gaps under 2s so it doesn't blink)
-  const longGap = !next || next.startMs - active.endMs >= 2000;
-  if (posMs > active.endMs && longGap) {
-    return { source: source, hudTrack: hudTrack, text: fallback, single: true, blockKey: null };
+  // 6. instrumental break (skip tiny gaps under 2s so it doesn't blink)
+  const longgap = !next || next.startms - active.endms >= 2000;
+  if (posms > active.endms && longgap) {
+    return { source: source, hudtrack: hudtrack, text: fallback, single: true, blockkey: null };
   }
 
-  // 7. Show all words whose time has arrived
-  const visibleWords = [];
+  // 7. show all words whose time has arrived (no early break if a stray timestamp is out of order)
+  const visiblewords = [];
   for (let i = 0; i < active.words.length; i += 1) {
-    if (active.words[i].timeMs <= posMs) {
-      visibleWords.push(active.words[i].text);
-    } else {
-      break;
+    if (active.words[i].timems <= posms) {
+      visiblewords.push(active.words[i].text);
     }
+  }
+
+  if (visiblewords.length === 0) {
+    if (showtitle && title) {
+      return { source: source, hudtrack: hudtrack, text: title, single: null, blockkey: null };
+    }
+    return { source: source, hudtrack: hudtrack, text: fallback, single: true, blockkey: null };
   }
 
   return {
     source: source,
-    hudTrack: hudTrack,
-    text: visibleWords.join(' '),
+    hudtrack: hudtrack,
+    text: visiblewords.join(' '),
     single: null,
-    blockKey: `${track.id || ''}::s::${activeIndex}`,
+    blockkey: `${track.id || ''}::s::${activeindex}`,
   };
 }
 
-export async function pollLiveState(onUpdate, onOffline) {
-  if (pollInFlight) return;
-  pollInFlight = true;
+export async function polllivestate(textmode, onupdate, onoffline) {
+  if (pollinflight) {
+    pendingpoll = { textmode: textmode, onupdate: onupdate, onoffline: onoffline };
+    return;
+  }
+  pollinflight = true;
 
   try {
-    const startedAt = performance.now();
-    const response = await fetch('/api/state', { cache: 'no-store' });
-    if (!response.ok) return;
+    const startedat = performance.now();
+    const query = textmode && textmode !== 'normal' ? `?mode=${encodeURIComponent(textmode)}` : '';
+    const response = await fetch(`/api/state${query}`, { cache: 'no-store' });
+    if (!response.ok) {
+      consecutiveerrors += 1;
+      if (consecutiveerrors >= 3) {
+        serveroffline = true;
+      }
+      onoffline();
+      return;
+    }
 
     const next = await response.json();
-    const finishedAt = performance.now();
-    const halfRoundTrip = Math.max(0, finishedAt - startedAt) / 2;
+    const finishedat = performance.now();
+    consecutiveerrors = 0;
+    serveroffline = false;
 
-    if (!next.hasPlayer) {
-      liveTrackId = null;
-      livePosMs = 0;
-      lastRawServerPos = null;
-      liveState = next;
-      liveSyncedAt = finishedAt;
-      onUpdate();
+    if (next.bootid !== undefined && next.bootid !== lastbootid) {
+      lastbootid = next.bootid;
+      lastseq = 0;
+    }
+    if (typeof next.seq === 'number' && next.seq < lastseq) {
+      return;
+    }
+    if (typeof next.seq === 'number') {
+      lastseq = next.seq;
+    }
+
+    if (!next.hasplayer) {
+      livetrackid = null;
+      liveposms = 0;
+      lastrawserverpos = null;
+      livestate = next;
+      livesyncedat = finishedat;
+      onupdate();
       return;
     }
 
-    const nextTrackId = (next.track && next.track.id) || '';
-    const sameSongPlaying =
-      liveTrackId === nextTrackId &&
-      liveState &&
-      liveState.status === 'Playing' &&
+    const nexttrackid = (next.track && next.track.id) || '';
+    const samesongplaying =
+      livetrackid === nexttrackid &&
+      livestate &&
+      livestate.status === 'Playing' &&
       next.status === 'Playing';
 
-    // Audacious only updates MPRIS position every ~250ms; skip stale repeated ticks
-    const isDuplicateTick =
-      sameSongPlaying &&
-      lastRawServerPos !== null &&
-      next.positionMs === lastRawServerPos &&
-      finishedAt - lastFreshTickAt < 600;
+    // audacious updates mpris position in ~250ms steps; skip repeated non-zero ticks briefly
+    const isduplicatetick =
+      samesongplaying &&
+      next.positionms > 0 &&
+      lastrawserverpos !== null &&
+      next.positionms === lastrawserverpos &&
+      finishedat - lastfreshtickat < 450;
 
-    if (isDuplicateTick) {
-      liveState = next;
-      onUpdate();
+    if (isduplicatetick) {
+      livestate = next;
+      onupdate();
       return;
     }
 
-    let serverPos = next.positionMs;
+    const halfroundtrip = Math.max(0, finishedat - startedat) / 2;
+    const sampleoffset =
+      typeof next.readms === 'number'
+        ? Math.min(250, Math.max(0, next.readms))
+        : Math.min(200, halfroundtrip);
+
+    let serverpos = next.positionms;
     if (next.status === 'Playing') {
-      serverPos += halfRoundTrip;
+      serverpos += sampleoffset;
     }
 
-    let predictedPos = serverPos;
-    if (hasLivePlayer()) {
-      predictedPos = getLivePositionMs(finishedAt);
+    let predictedpos = serverpos;
+    if (hasliveplayer()) {
+      predictedpos = getlivepositionms(finishedat);
     }
 
-    const drift = serverPos - predictedPos;
-    if (!sameSongPlaying || Math.abs(drift) >= 400 || drift > 0) {
-      livePosMs = serverPos;
-    } else if (drift < -40) {
-      // Gently pull back if our smooth clock crept ahead, without snapping hard
-      livePosMs = predictedPos + drift * 0.25;
+    const drift = serverpos - predictedpos;
+    // deadzone matches ~250ms quantized mpris ticks so words never jitter or flash backward
+    if (!samesongplaying || Math.abs(drift) >= 600) {
+      liveposms = serverpos;
+    } else if (drift > 180) {
+      liveposms = predictedpos + drift * 0.35;
+    } else if (drift < -280) {
+      liveposms = predictedpos + drift * 0.2;
     } else {
-      livePosMs = predictedPos;
+      liveposms = predictedpos;
     }
 
-    liveTrackId = nextTrackId;
-    lastRawServerPos = next.positionMs;
-    lastFreshTickAt = finishedAt;
-    liveState = next;
-    liveSyncedAt = finishedAt;
-    onUpdate();
+    livetrackid = nexttrackid;
+    lastrawserverpos = next.positionms;
+    lastfreshtickat = finishedat;
+    livestate = next;
+    livesyncedat = finishedat;
+    onupdate();
   } catch {
-    onOffline();
+    consecutiveerrors += 1;
+    if (consecutiveerrors >= 3) {
+      serveroffline = true;
+    }
+    onoffline();
   } finally {
-    pollInFlight = false;
+    pollinflight = false;
+    if (pendingpoll) {
+      const queued = pendingpoll;
+      pendingpoll = null;
+      polllivestate(queued.textmode, queued.onupdate, queued.onoffline);
+    }
   }
 }

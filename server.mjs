@@ -2,17 +2,18 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readActivePlayer } from './lib/player.mjs';
-import { getLyricsForTrack } from './lib/lyrics.mjs';
+import { readactiveplayer } from './lib/player.mjs';
+import { getlyricsfortrack } from './lib/lyrics.mjs';
+import { transformlyrics } from './lib/text-modes.mjs';
 
-const HOST = '127.0.0.1';
-const PORT = Number(process.env.PORT) || 3000;
+const host = '127.0.0.1';
+const port = Number(process.env.PORT) || 3000;
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PUBLIC_DIR = path.join(__dirname, 'public');
+const currentdir = path.dirname(fileURLToPath(import.meta.url));
+const publicdir = path.join(currentdir, 'public');
 
-// Only allow these exact files to be served
-const ROUTES = {
+// only allow these exact files to be served
+const routes = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store' },
   '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store' },
   '/styles.css': { file: 'styles.css', type: 'text/css; charset=utf-8', cache: 'no-store' },
@@ -33,36 +34,69 @@ const ROUTES = {
   },
 };
 
-function sendJson(res, statusCode, data, isHead) {
+const bootid = Date.now();
+let inflightplayer = null;
+let stateseq = 0;
+
+function readplayercoalesced() {
+  if (!inflightplayer) {
+    inflightplayer = readactiveplayer()
+      .then((info) => {
+        stateseq += 1;
+        return { seq: stateseq, info: info };
+      })
+      .finally(() => {
+        inflightplayer = null;
+      });
+  }
+  return inflightplayer;
+}
+
+function sendjson(res, statuscode, data, ishead) {
   const body = JSON.stringify(data);
-  res.writeHead(statusCode, {
+  res.writeHead(statuscode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
-  if (isHead) {
+  if (ishead) {
     res.end();
   } else {
     res.end(body);
   }
 }
 
-async function handleApiState(res, isHead) {
-  const active = await readActivePlayer();
-  if (!active) {
-    sendJson(res, 200, { hasPlayer: false }, isHead);
+async function handleapistate(res, url, ishead) {
+  if (ishead) {
+    sendjson(res, 200, {}, true);
     return;
   }
 
-  const lyrics = getLyricsForTrack(active.track, active.durationMs);
-  sendJson(
+  const snapshot = await readplayercoalesced();
+  const active = snapshot.info;
+  if (!active) {
+    sendjson(res, 200, { bootid: bootid, seq: snapshot.seq, hasplayer: false }, false);
+    return;
+  }
+
+  const rawmode = url.searchParams.get('mode');
+  const mode = rawmode === 'romaji' || rawmode === 'translation' ? rawmode : 'normal';
+  const rawlyrics = getlyricsfortrack(active.track, active.durationms);
+  const lyrics = transformlyrics(active.track.id, rawlyrics, mode);
+  const serveragems = Math.max(0, Math.round(performance.now() - active.capturedat));
+  const readms = Math.round(active.readlatencyms / 2) + serveragems;
+
+  sendjson(
     res,
     200,
     {
-      hasPlayer: true,
+      bootid: bootid,
+      seq: snapshot.seq,
+      readms: readms,
+      hasplayer: true,
       player: active.player,
       status: active.status,
-      positionMs: active.positionMs,
-      durationMs: active.durationMs,
+      positionms: active.positionms,
+      durationms: active.durationms,
       track: {
         id: active.track.id,
         title: active.track.title,
@@ -71,66 +105,74 @@ async function handleApiState(res, isHead) {
       },
       lyrics: lyrics,
     },
-    isHead,
+    false,
   );
 }
 
-async function handleRequest(req, res) {
-  const isHead = req.method === 'HEAD';
-  if (req.method !== 'GET' && !isHead) {
-    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Method Not Allowed');
-    return;
-  }
-
-  const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
-  const pathname = url.pathname;
-
-  if (pathname === '/favicon.ico') {
-    res.writeHead(204);
-    res.end();
-    return;
-  }
-
-  if (pathname === '/api/state') {
-    await handleApiState(res, isHead);
-    return;
-  }
-
-  if (!Object.hasOwn(ROUTES, pathname)) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not Found');
-    return;
-  }
-
-  const route = ROUTES[pathname];
-  const filePath = path.join(PUBLIC_DIR, route.file);
-
+async function handlerequest(req, res) {
   try {
-    const content = await fs.readFile(filePath);
-    res.writeHead(200, {
-      'Content-Type': route.type,
-      'Cache-Control': route.cache,
-    });
-    if (isHead) {
+    const ishead = req.method === 'HEAD';
+    if (req.method !== 'GET' && !ishead) {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    const url = new URL(req.url || '/', `http://${host}:${port}`);
+    const pathname = url.pathname;
+
+    if (pathname === '/favicon.ico') {
+      res.writeHead(204);
       res.end();
-    } else {
-      res.end(content);
+      return;
+    }
+
+    if (pathname === '/api/state') {
+      await handleapistate(res, url, ishead);
+      return;
+    }
+
+    if (!Object.hasOwn(routes, pathname)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    const route = routes[pathname];
+    const filepath = path.join(publicdir, route.file);
+
+    try {
+      const content = await fs.readFile(filepath);
+      res.writeHead(200, {
+        'Content-Type': route.type,
+        'Cache-Control': route.cache,
+      });
+      if (ishead) {
+        res.end();
+      } else {
+        res.end(content);
+      }
+    } catch (err) {
+      console.error(`could not read ${route.file}:`, err.message);
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Internal Server Error');
     }
   } catch (err) {
-    console.error(`Could not read ${route.file}:`, err.message);
-    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Internal Server Error');
+    console.error('request error:', err.message);
+    if (!res.headersSent) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    }
+    res.end('Bad Request');
   }
 }
 
-const server = http.createServer(handleRequest);
+const server = http.createServer(handlerequest);
 
 server.on('error', (err) => {
-  console.error(`Server error on http://${HOST}:${PORT}:`, err.message);
+  console.error(`server error on http://${host}:${port}:`, err.message);
   process.exit(1);
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`br#tlyrics running at http://${HOST}:${PORT}`);
+server.listen(port, host, () => {
+  console.log(`br#tlyrics running at http://${host}:${port}`);
 });
