@@ -2,6 +2,8 @@ import { musicnote } from './constants.js';
 
 let livestate = null;
 let livetrackid = null;
+let lastreadytrackid = null;
+let lastreadylyrics = null;
 let liveposms = 0;
 let livesyncedat = 0;
 let lastrawserverpos = null;
@@ -89,14 +91,21 @@ export function getlivedisplay(now, idlemode, syncoffsetms) {
   const artist = track.artist || '';
   const showtitle = idlemode === 'title';
   const fallback = getfallbacksymbol(idlemode);
-  const lyrics = livestate.lyrics;
+  const rawlyrics = livestate.lyrics;
+  const isloadingnext = Boolean(
+    rawlyrics &&
+    rawlyrics.status === 'loading' &&
+    lastreadylyrics &&
+    lastreadytrackid === track.id,
+  );
+  const lyrics = isloadingnext ? lastreadylyrics : rawlyrics;
 
   let hudtrack = '';
   if (showtitle) {
     hudtrack = artist ? `${title} — ${artist}` : title;
   }
 
-  // 1. lyrics are still loading
+  // 1. lyrics are still loading (only show title/loading when there are no lyrics on screen yet)
   if (!lyrics || lyrics.status === 'loading') {
     return {
       source: serveroffline ? 'offline' : 'loading',
@@ -118,7 +127,10 @@ export function getlivedisplay(now, idlemode, syncoffsetms) {
     };
   }
 
-  const source = formatsourcelabel(lyrics, syncoffsetms);
+  let source = formatsourcelabel(lyrics, syncoffsetms);
+  if (isloadingnext) {
+    source += rawlyrics.source === 'en' ? ' · translating' : ' · loading';
+  }
   const paragraphs = lyrics.paragraphs;
 
   // 3. plain unsynced lyrics: spread paragraphs proportionally by word count
@@ -188,6 +200,16 @@ export function getlivedisplay(now, idlemode, syncoffsetms) {
   };
 }
 
+function rememberreadylyrics(trackid, lyrics) {
+  if (trackid !== lastreadytrackid) {
+    lastreadytrackid = trackid;
+    lastreadylyrics = null;
+  }
+  if (lyrics && lyrics.status === 'ready') {
+    lastreadylyrics = lyrics;
+  }
+}
+
 export async function polllivestate(textmode, onupdate, onoffline) {
   if (pollinflight) {
     pendingpoll = { textmode: textmode, onupdate: onupdate, onoffline: onoffline };
@@ -226,6 +248,8 @@ export async function polllivestate(textmode, onupdate, onoffline) {
 
     if (!next.hasplayer) {
       livetrackid = null;
+      lastreadytrackid = null;
+      lastreadylyrics = null;
       liveposms = 0;
       lastrawserverpos = null;
       livestate = next;
@@ -250,6 +274,7 @@ export async function polllivestate(textmode, onupdate, onoffline) {
       finishedat - lastfreshtickat < 450;
 
     if (isduplicatetick) {
+      rememberreadylyrics(nexttrackid, next.lyrics);
       livestate = next;
       onupdate();
       return;
@@ -284,6 +309,7 @@ export async function polllivestate(textmode, onupdate, onoffline) {
     }
 
     livetrackid = nexttrackid;
+    rememberreadylyrics(nexttrackid, next.lyrics);
     lastrawserverpos = next.positionms;
     lastfreshtickat = finishedat;
     livestate = next;
@@ -302,5 +328,21 @@ export async function polllivestate(textmode, onupdate, onoffline) {
       pendingpoll = null;
       polllivestate(queued.textmode, queued.onupdate, queued.onoffline);
     }
+  }
+}
+
+export async function sendplayercontrol(action, textmode, onupdate, onoffline) {
+  try {
+    const res = await fetch('/api/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: action }),
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      polllivestate(textmode, onupdate, onoffline);
+    }
+  } catch {
+    onoffline();
   }
 }
