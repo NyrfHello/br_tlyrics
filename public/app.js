@@ -1,10 +1,11 @@
 import { bgcolors, whiteindex, blackindex, idlemodes, textmodes } from './constants.js';
 import { applybackground, sethudmeta, refittext, showtext, togglestyle, togglehud } from './display.js';
 import { initdemo, startdemoparagraph, stopdemo, toggledemoplay, jumpdemoparagraph } from './demo.js';
-import { hasliveplayer, isserveroffline, getcurrenttrackid, getlivedisplay, polllivestate } from './live.js';
+import { hasliveplayer, isserveroffline, getcurrenttrackid, getlivedisplay, polllivestate, sendplayercontrol } from './live.js';
 
 const offsetstoragekey = 'bratlyrics.offsets.v1';
 const maxoffsetms = 30000;
+const hudidledelayms = 3000;
 
 let bgindex = whiteindex;
 let autobw = false;
@@ -14,6 +15,8 @@ let forcedemo = false;
 let lastlyricblockkey = null;
 let wasusingdemo = true;
 let hudbeforefullscreen = 'shown';
+let hudmanuallyhidden = false;
+let hudidletimer = null;
 let syncoffsets = loadsyncoffsets();
 
 function loadsyncoffsets() {
@@ -129,12 +132,40 @@ function togglefullscreen() {
   }
 }
 
+function clearhudtimer() {
+  if (hudidletimer !== null) {
+    clearTimeout(hudidletimer);
+    hudidletimer = null;
+  }
+}
+
+function schedulehudhide() {
+  clearhudtimer();
+  if (document.fullscreenElement || hudmanuallyhidden) return;
+  hudidletimer = setTimeout(() => {
+    hudidletimer = null;
+    if (!document.fullscreenElement && !hudmanuallyhidden) {
+      document.body.dataset.hud = 'hidden';
+    }
+  }, hudidledelayms);
+}
+
+function revealhud() {
+  if (document.fullscreenElement || hudmanuallyhidden) return;
+  document.body.dataset.hud = 'shown';
+  schedulehudhide();
+}
+
 function handlefullscreenchange() {
   if (document.fullscreenElement) {
+    clearhudtimer();
     hudbeforefullscreen = document.body.dataset.hud || 'shown';
     document.body.dataset.hud = 'hidden';
   } else {
     document.body.dataset.hud = hudbeforefullscreen;
+    if (hudbeforefullscreen === 'shown' && !hudmanuallyhidden) {
+      schedulehudhide();
+    }
   }
   refittext();
 }
@@ -151,11 +182,18 @@ function handlekeydown(event) {
   }
 
   const key = event.key.toLowerCase();
+  if (key !== 'h' && key !== 'f') {
+    revealhud();
+  }
 
   if (key === 'z') {
     if (event.repeat) return;
     autobw = false;
-    bgindex = (bgindex + 1) % bgcolors.length;
+    if (event.shiftKey) {
+      bgindex = (bgindex - 1 + bgcolors.length) % bgcolors.length;
+    } else {
+      bgindex = (bgindex + 1) % bgcolors.length;
+    }
     applybackground(bgindex, autobw);
   } else if (event.key === 'Backspace') {
     event.preventDefault();
@@ -190,10 +228,16 @@ function handlekeydown(event) {
   } else if (key === 'h') {
     if (event.repeat) return;
     togglehud();
-  } else if (key === '[') {
-    changesyncoffset(-100);
-  } else if (key === ']') {
-    changesyncoffset(100);
+    hudmanuallyhidden = document.body.dataset.hud === 'hidden';
+    if (hudmanuallyhidden) {
+      clearhudtimer();
+    } else {
+      schedulehudhide();
+    }
+  } else if (event.code === 'BracketLeft' || key === '[') {
+    changesyncoffset(event.shiftKey ? -25 : -100);
+  } else if (event.code === 'BracketRight' || key === ']') {
+    changesyncoffset(event.shiftKey ? 25 : 100);
   } else if (key === '\\') {
     changesyncoffset(0);
   } else if (isusingdemo()) {
@@ -208,6 +252,24 @@ function handlekeydown(event) {
     } else if (key === 'r') {
       startdemoparagraph();
     }
+  } else {
+    if (event.code === 'Space') {
+      event.preventDefault();
+      if (event.repeat) return;
+      sendplayercontrol('toggle', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      sendplayercontrol('forward', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      sendplayercontrol('back', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
+    } else if (key === 'n') {
+      if (event.repeat) return;
+      sendplayercontrol('next', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
+    } else if (key === 'p') {
+      if (event.repeat) return;
+      sendplayercontrol('prev', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
+    }
   }
 }
 
@@ -218,6 +280,7 @@ initdemo({
 });
 
 document.addEventListener('keydown', handlekeydown);
+document.addEventListener('mousemove', revealhud);
 window.addEventListener('resize', refittext);
 document.addEventListener('fullscreenchange', handlefullscreenchange);
 if (document.fonts && document.fonts.ready) {
@@ -226,6 +289,7 @@ if (document.fonts && document.fonts.ready) {
 
 applybackground(bgindex, autobw);
 sethudmeta('demo', 'connecting');
+schedulehudhide();
 startdemoparagraph();
 polllivestate(textmodes[textmodeindex], handlepollupdate, handlepolloffline);
 setInterval(() => polllivestate(textmodes[textmodeindex], handlepollupdate, handlepolloffline), 200);
