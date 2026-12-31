@@ -64,6 +64,22 @@ export const bgcolors = [
     hudink: 'rgba(255, 255, 255, 0.94)',
   },
   {
+    name: 'pink',
+    bg: '#ff6ec7',
+    ink: '#000000',
+    outline: '#ffffff',
+    hudbg: 'rgba(0, 0, 0, 0.12)',
+    hudink: 'rgba(0, 0, 0, 0.86)',
+  },
+  {
+    name: 'cyan',
+    bg: '#00e5ff',
+    ink: '#000000',
+    outline: '#ffffff',
+    hudbg: 'rgba(0, 0, 0, 0.1)',
+    hudink: 'rgba(0, 0, 0, 0.86)',
+  },
+  {
     name: 'black',
     bg: '#000000',
     ink: '#ffffff',
@@ -71,10 +87,18 @@ export const bgcolors = [
     hudbg: 'rgba(255, 255, 255, 0.14)',
     hudink: 'rgba(255, 255, 255, 0.88)',
   },
+  {
+    name: 'gray',
+    bg: '#bdbdbd',
+    ink: '#000000',
+    outline: '#ffffff',
+    hudbg: 'rgba(0, 0, 0, 0.1)',
+    hudink: 'rgba(0, 0, 0, 0.84)',
+  },
 ];
 
 export const whiteindex = 0;
-export const blackindex = 8;
+export const blackindex = 10;
 export const musicnote = '♫';
 export const idlemodes = ['title', 'dots', 'note'];
 export const textmodes = ['normal', 'romaji', 'translation'];
