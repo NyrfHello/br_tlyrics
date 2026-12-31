@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readactiveplayer } from './lib/player.mjs';
+import { readactiveplayer, controlplayer } from './lib/player.mjs';
 import { getlyricsfortrack } from './lib/lyrics.mjs';
 import { transformlyrics } from './lib/text-modes.mjs';
 
@@ -109,17 +109,56 @@ async function handleapistate(res, url, ishead) {
   );
 }
 
+async function readsmalljson(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 1024) {
+      throw new Error('body too large');
+    }
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text ? JSON.parse(text) : {};
+}
+
+async function handleapicontrol(req, res) {
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${host}:${port}`) {
+    sendjson(res, 403, { ok: false }, false);
+    return;
+  }
+
+  let body;
+  try {
+    body = await readsmalljson(req);
+  } catch {
+    sendjson(res, 400, { ok: false }, false);
+    return;
+  }
+
+  const action = body && typeof body.action === 'string' ? body.action : '';
+  const result = await controlplayer(action);
+  sendjson(res, result.status, { ok: result.ok }, false);
+}
+
 async function handlerequest(req, res) {
   try {
+    const url = new URL(req.url || '/', `http://${host}:${port}`);
+    const pathname = url.pathname;
+
+    if (req.method === 'POST' && pathname === '/api/control') {
+      await handleapicontrol(req, res);
+      return;
+    }
+
     const ishead = req.method === 'HEAD';
     if (req.method !== 'GET' && !ishead) {
       res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Method Not Allowed');
       return;
     }
-
-    const url = new URL(req.url || '/', `http://${host}:${port}`);
-    const pathname = url.pathname;
 
     if (pathname === '/favicon.ico') {
       res.writeHead(204);
