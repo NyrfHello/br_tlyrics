@@ -48,6 +48,10 @@ export function initdemo(options) {
   callbacks = options;
 }
 
+export function setdemoplaying(nextplaying) {
+  playing = Boolean(nextplaying);
+}
+
 export function startdemoparagraph() {
   stopdemo();
   if (!callbacks) return;
