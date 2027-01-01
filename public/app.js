@@ -1,11 +1,14 @@
 import { bgcolors, whiteindex, blackindex, idlemodes, textmodes } from './constants.js';
-import { applybackground, sethudmeta, refittext, showtext, togglestyle, togglehud } from './display.js';
-import { initdemo, startdemoparagraph, stopdemo, toggledemoplay, jumpdemoparagraph } from './demo.js';
+import { applybackground, sethudmeta, schedulerefit, refittext, showtext, togglestyle, togglehud } from './display.js';
+import { initdemo, setdemoplaying, startdemoparagraph, stopdemo, toggledemoplay, jumpdemoparagraph } from './demo.js';
 import { hasliveplayer, isserveroffline, getcurrenttrackid, getlivedisplay, polllivestate, sendplayercontrol } from './live.js';
 
 const offsetstoragekey = 'bratlyrics.offsets.v1';
 const maxoffsetms = 30000;
+const maxsavedoffsets = 200;
 const hudidledelayms = 3000;
+const pollintervalms = 200;
+const seekthrottlems = 250;
 
 let bgindex = whiteindex;
 let autobw = false;
@@ -15,20 +18,40 @@ let forcedemo = false;
 let lastlyricblockkey = null;
 let wasusingdemo = true;
 let hudbeforefullscreen = 'shown';
+let hudmanualbeforefullscreen = false;
 let hudmanuallyhidden = false;
 let hudidletimer = null;
+let pollinterval = null;
+let lastseekat = 0;
 let syncoffsets = loadsyncoffsets();
 
+function clampoffset(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(-maxoffsetms, Math.min(maxoffsetms, Math.round(num)));
+}
+
 function loadsyncoffsets() {
+  const clean = Object.create(null);
   try {
     const raw = localStorage.getItem(offsetstoragekey);
-    if (!raw) return {};
+    if (!raw) return clean;
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') return parsed;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return clean;
+    const keys = Object.keys(parsed);
+    const start = Math.max(0, keys.length - maxsavedoffsets);
+    for (let i = start; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (!k || k === '__proto__') continue;
+      const clamped = clampoffset(parsed[k]);
+      if (clamped !== 0) {
+        clean[k] = clamped;
+      }
+    }
   } catch (err) {
     console.warn('could not read saved sync offsets:', err.message);
   }
-  return {};
+  return clean;
 }
 
 function getcurrentoffset() {
@@ -36,14 +59,14 @@ function getcurrentoffset() {
   if (!trackid || !Object.hasOwn(syncoffsets, trackid)) {
     return 0;
   }
-  return Number(syncoffsets[trackid]) || 0;
+  return clampoffset(syncoffsets[trackid]);
 }
 
 function changesyncoffset(deltams) {
   const trackid = getcurrenttrackid();
   if (!trackid) return;
 
-  let nextoffset = Math.max(-maxoffsetms, Math.min(maxoffsetms, getcurrentoffset() + deltams));
+  let nextoffset = clampoffset(getcurrentoffset() + deltams);
   if (deltams === 0) {
     nextoffset = 0;
   }
@@ -51,6 +74,10 @@ function changesyncoffset(deltams) {
   if (nextoffset === 0) {
     delete syncoffsets[trackid];
   } else {
+    const keys = Object.keys(syncoffsets);
+    if (!Object.hasOwn(syncoffsets, trackid) && keys.length >= maxsavedoffsets) {
+      delete syncoffsets[keys[0]];
+    }
     syncoffsets[trackid] = nextoffset;
   }
 
@@ -63,6 +90,11 @@ function changesyncoffset(deltams) {
 
 function isusingdemo() {
   return forcedemo || !hasliveplayer();
+}
+
+function activepollmode() {
+  // avoid triggering live translation/romaji api calls while demo mode is covering the screen
+  return forcedemo ? 'normal' : textmodes[textmodeindex];
 }
 
 function swapwhiteblack() {
@@ -85,13 +117,17 @@ function checkautobwswap(blockkey) {
 }
 
 function updateloop() {
-  if (!isusingdemo()) {
-    const display = getlivedisplay(performance.now(), idlemodes[idlemodeindex], getcurrentoffset());
-    if (display) {
-      sethudmeta(display.source, display.hudtrack);
-      checkautobwswap(display.blockkey);
-      showtext(display.text, display.single);
+  try {
+    if (!isusingdemo()) {
+      const display = getlivedisplay(performance.now(), idlemodes[idlemodeindex], getcurrentoffset());
+      if (display) {
+        sethudmeta(display.source, display.hudtrack);
+        checkautobwswap(display.blockkey);
+        showtext(display.text, display.single);
+      }
     }
+  } catch (err) {
+    console.warn('render loop error:', err.message);
   }
   requestAnimationFrame(updateloop);
 }
@@ -104,6 +140,7 @@ function handlepollupdate() {
   if (!usingdemonow) {
     stopdemo();
   } else if (!wasusingdemo) {
+    setdemoplaying(true);
     sethudmeta('demo', forcedemo ? '' : 'no player running');
     startdemoparagraph();
   } else {
@@ -113,10 +150,8 @@ function handlepollupdate() {
 }
 
 function handlepolloffline() {
-  if (isusingdemo()) {
+  if (isusingdemo() && isserveroffline()) {
     sethudmeta('demo', 'server offline');
-  } else if (isserveroffline()) {
-    sethudmeta('offline', '');
   }
 }
 
@@ -160,14 +195,23 @@ function handlefullscreenchange() {
   if (document.fullscreenElement) {
     clearhudtimer();
     hudbeforefullscreen = document.body.dataset.hud || 'shown';
+    hudmanualbeforefullscreen = hudmanuallyhidden;
     document.body.dataset.hud = 'hidden';
   } else {
     document.body.dataset.hud = hudbeforefullscreen;
+    hudmanuallyhidden = hudmanualbeforefullscreen;
     if (hudbeforefullscreen === 'shown' && !hudmanuallyhidden) {
       schedulehudhide();
     }
   }
   refittext();
+}
+
+function sendthrottledseek(action) {
+  const now = performance.now();
+  if (now - lastseekat < seekthrottlems) return;
+  lastseekat = now;
+  sendplayercontrol(action, activepollmode(), handlepollupdate, handlepolloffline);
 }
 
 function handlekeydown(event) {
@@ -182,9 +226,7 @@ function handlekeydown(event) {
   }
 
   const key = event.key.toLowerCase();
-  if (key !== 'h' && key !== 'f') {
-    revealhud();
-  }
+  let handled = true;
 
   if (key === 'z') {
     if (event.repeat) return;
@@ -212,15 +254,15 @@ function handlekeydown(event) {
     idlemodeindex = (idlemodeindex + 1) % idlemodes.length;
   } else if (key === 'l') {
     if (event.repeat) return;
+    if (forcedemo) return;
     textmodeindex = (textmodeindex + 1) % textmodes.length;
     lastlyricblockkey = null;
-    if (!forcedemo) {
-      polllivestate(textmodes[textmodeindex], handlepollupdate, handlepolloffline);
-    }
+    polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
   } else if (key === 'f') {
     event.preventDefault();
     if (event.repeat) return;
     togglefullscreen();
+    handled = false;
   } else if (key === 'd') {
     if (event.repeat) return;
     forcedemo = !forcedemo;
@@ -234,11 +276,12 @@ function handlekeydown(event) {
     } else {
       schedulehudhide();
     }
-  } else if (event.code === 'BracketLeft' || key === '[') {
+    handled = false;
+  } else if (!isusingdemo() && (event.code === 'BracketLeft' || key === '[')) {
     changesyncoffset(event.shiftKey ? -25 : -100);
-  } else if (event.code === 'BracketRight' || key === ']') {
+  } else if (!isusingdemo() && (event.code === 'BracketRight' || key === ']')) {
     changesyncoffset(event.shiftKey ? 25 : 100);
-  } else if (key === '\\') {
+  } else if (!isusingdemo() && key === '\\') {
     changesyncoffset(0);
   } else if (isusingdemo()) {
     if (event.code === 'Space') {
@@ -246,30 +289,62 @@ function handlekeydown(event) {
       if (event.repeat) return;
       toggledemoplay();
     } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
       jumpdemoparagraph(1);
     } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
       jumpdemoparagraph(-1);
     } else if (key === 'r') {
+      if (event.repeat) return;
       startdemoparagraph();
+    } else {
+      handled = false;
     }
+  } else if (event.code === 'Space') {
+    event.preventDefault();
+    if (event.repeat) return;
+    sendplayercontrol('toggle', activepollmode(), handlepollupdate, handlepolloffline);
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    sendthrottledseek('forward');
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    sendthrottledseek('back');
+  } else if (key === 'n') {
+    if (event.repeat) return;
+    sendplayercontrol('next', activepollmode(), handlepollupdate, handlepolloffline);
+  } else if (key === 'p') {
+    if (event.repeat) return;
+    sendplayercontrol('prev', activepollmode(), handlepollupdate, handlepolloffline);
   } else {
-    if (event.code === 'Space') {
-      event.preventDefault();
-      if (event.repeat) return;
-      sendplayercontrol('toggle', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
-    } else if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      sendplayercontrol('forward', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      sendplayercontrol('back', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
-    } else if (key === 'n') {
-      if (event.repeat) return;
-      sendplayercontrol('next', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
-    } else if (key === 'p') {
-      if (event.repeat) return;
-      sendplayercontrol('prev', textmodes[textmodeindex], handlepollupdate, handlepolloffline);
-    }
+    handled = false;
+  }
+
+  if (handled) {
+    revealhud();
+  }
+}
+
+function startpolling() {
+  if (pollinterval !== null) return;
+  pollinterval = setInterval(() => {
+    polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+  }, pollintervalms);
+}
+
+function stoppolling() {
+  if (pollinterval !== null) {
+    clearInterval(pollinterval);
+    pollinterval = null;
+  }
+}
+
+function handlevisibilitychange() {
+  if (document.hidden) {
+    stoppolling();
+  } else {
+    polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+    startpolling();
   }
 }
 
@@ -281,7 +356,9 @@ initdemo({
 
 document.addEventListener('keydown', handlekeydown);
 document.addEventListener('mousemove', revealhud);
-window.addEventListener('resize', refittext);
+document.addEventListener('pointerdown', revealhud);
+document.addEventListener('visibilitychange', handlevisibilitychange);
+window.addEventListener('resize', schedulerefit);
 document.addEventListener('fullscreenchange', handlefullscreenchange);
 if (document.fonts && document.fonts.ready) {
   document.fonts.ready.then(refittext);
@@ -291,6 +368,6 @@ applybackground(bgindex, autobw);
 sethudmeta('demo', 'connecting');
 schedulehudhide();
 startdemoparagraph();
-polllivestate(textmodes[textmodeindex], handlepollupdate, handlepolloffline);
-setInterval(() => polllivestate(textmodes[textmodeindex], handlepollupdate, handlepolloffline), 200);
+polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+startpolling();
 requestAnimationFrame(updateloop);
