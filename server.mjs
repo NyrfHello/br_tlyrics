@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +8,9 @@ import { getlyricsfortrack } from './lib/lyrics.mjs';
 import { transformlyrics } from './lib/text-modes.mjs';
 
 const host = '127.0.0.1';
-const port = Number(process.env.PORT) || 3000;
+const rawport = process.env.PORT;
+const parsedport = rawport === undefined || rawport === '' ? 3000 : Number(rawport);
+const port = Number.isInteger(parsedport) && parsedport >= 0 && parsedport <= 65535 ? parsedport : 3000;
 
 const currentdir = path.dirname(fileURLToPath(import.meta.url));
 const publicdir = path.join(currentdir, 'public');
@@ -27,16 +30,39 @@ const routes = {
     type: 'font/ttf',
     cache: 'public, max-age=86400',
   },
-  '/fonts/LiberationSansNarrow-Bold.ttf': {
-    file: 'fonts/LiberationSansNarrow-Bold.ttf',
-    type: 'font/ttf',
-    cache: 'public, max-age=86400',
-  },
 };
 
 const bootid = Date.now();
+let boundport = port;
 let inflightplayer = null;
 let stateseq = 0;
+
+function allowedhosts() {
+  return new Set([`127.0.0.1:${boundport}`, `localhost:${boundport}`]);
+}
+
+function allowedorigins() {
+  return new Set([`http://127.0.0.1:${boundport}`, `http://localhost:${boundport}`]);
+}
+
+function islocalrequest(req) {
+  const hostheader = String(req.headers.host || '').toLowerCase();
+  if (!allowedhosts().has(hostheader)) return false;
+
+  const fetchsite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchsite === 'cross-site') return false;
+
+  const origin = req.headers.origin;
+  if (origin && !allowedorigins().has(String(origin).toLowerCase())) {
+    return false;
+  }
+
+  return true;
+}
+
+function hashid(rawid) {
+  return crypto.createHash('sha1').update(String(rawid || '')).digest('hex').slice(0, 16);
+}
 
 function readplayercoalesced() {
   if (!inflightplayer) {
@@ -80,7 +106,7 @@ async function handleapistate(res, url, ishead) {
 
   const rawmode = url.searchParams.get('mode');
   const mode = rawmode === 'romaji' || rawmode === 'translation' ? rawmode : 'normal';
-  const rawlyrics = getlyricsfortrack(active.track, active.durationms);
+  const rawlyrics = getlyricsfortrack(active.track, active.durationms, active.status === 'Playing');
   const lyrics = transformlyrics(active.track.id, rawlyrics, mode);
   const serveragems = Math.max(0, Math.round(performance.now() - active.capturedat));
   const readms = Math.round(active.readlatencyms / 2) + serveragems;
@@ -98,7 +124,7 @@ async function handleapistate(res, url, ishead) {
       positionms: active.positionms,
       durationms: active.durationms,
       track: {
-        id: active.track.id,
+        id: hashid(active.track.id),
         title: active.track.title,
         artist: active.track.artist,
         album: active.track.album,
@@ -115,7 +141,9 @@ async function readsmalljson(req) {
   for await (const chunk of req) {
     size += chunk.length;
     if (size > 1024) {
-      throw new Error('body too large');
+      const err = new Error('body too large');
+      err.statuscode = 413;
+      throw err;
     }
     chunks.push(chunk);
   }
@@ -124,16 +152,26 @@ async function readsmalljson(req) {
 }
 
 async function handleapicontrol(req, res) {
-  const origin = req.headers.origin;
-  if (origin && origin !== `http://${host}:${port}`) {
-    sendjson(res, 403, { ok: false }, false);
+  const contenttype = String(req.headers['content-type'] || '').toLowerCase();
+  if (!contenttype.startsWith('application/json')) {
+    sendjson(res, 415, { ok: false }, false);
     return;
   }
 
   let body;
   try {
     body = await readsmalljson(req);
-  } catch {
+  } catch (err) {
+    if (err && err.statuscode === 413) {
+      res.writeHead(413, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'close',
+      });
+      res.end(JSON.stringify({ ok: false }));
+      req.destroy();
+      return;
+    }
     sendjson(res, 400, { ok: false }, false);
     return;
   }
@@ -145,8 +183,20 @@ async function handleapicontrol(req, res) {
 
 async function handlerequest(req, res) {
   try {
-    const url = new URL(req.url || '/', `http://${host}:${port}`);
+    let url;
+    try {
+      url = new URL(req.url || '/', `http://${host}:${boundport}`);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
     const pathname = url.pathname;
+
+    if (pathname.startsWith('/api/') && !islocalrequest(req)) {
+      sendjson(res, 403, { ok: false }, req.method === 'HEAD');
+      return;
+    }
 
     if (req.method === 'POST' && pathname === '/api/control') {
       await handleapicontrol(req, res);
@@ -198,20 +248,26 @@ async function handlerequest(req, res) {
     }
   } catch (err) {
     console.error('request error:', err.message);
-    if (!res.headersSent) {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    if (res.headersSent) {
+      res.destroy();
+      return;
     }
-    res.end('Bad Request');
+    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Internal Server Error');
   }
 }
 
 const server = http.createServer(handlerequest);
 
 server.on('error', (err) => {
-  console.error(`server error on http://${host}:${port}:`, err.message);
+  console.error(`server error on http://${host}:${boundport}:`, err.message);
   process.exit(1);
 });
 
 server.listen(port, host, () => {
-  console.log(`br#tlyrics running at http://${host}:${port}`);
+  const addr = server.address();
+  if (addr && typeof addr === 'object' && typeof addr.port === 'number') {
+    boundport = addr.port;
+  }
+  console.log(`br#tlyrics running at http://${host}:${boundport}`);
 });
