@@ -1,5 +1,7 @@
 import { musicnote } from './constants.js';
 
+const fetchtimeoutms = 4000;
+
 let livestate = null;
 let livetrackid = null;
 let lastreadytrackid = null;
@@ -51,7 +53,7 @@ function formatsourcelabel(lyrics, syncoffsetms) {
     label += ' · word';
   }
   if (lyrics.textmode === 'romaji') {
-    label += ' · romaji';
+    label += lyrics.quotafinished ? ' · romaji (limit)' : ' · romaji';
   } else if (lyrics.textmode === 'translation') {
     label += lyrics.quotafinished ? ' · en (limit)' : ' · en';
   }
@@ -170,8 +172,8 @@ export function getlivedisplay(now, idlemode, syncoffsetms) {
   const active = paragraphs[activeindex];
   const next = paragraphs[activeindex + 1];
 
-  // 6. instrumental break (skip tiny gaps under 2s so it doesn't blink)
-  const longgap = !next || next.startms - active.endms >= 2000;
+  // 6. instrumental break (skip tiny gaps under 1.2s so it doesn't blink)
+  const longgap = !next || next.startms - active.endms >= 1200;
   if (posms > active.endms && longgap) {
     return { source: source, hudtrack: hudtrack, text: fallback, single: true, blockkey: null };
   }
@@ -210,6 +212,18 @@ function rememberreadylyrics(trackid, lyrics) {
   }
 }
 
+function recorderror(onoffline) {
+  consecutiveerrors += 1;
+  if (!serveroffline && consecutiveerrors >= 3) {
+    // snapshot current extrapolated position before stopping clock so display doesn't jump backward
+    const now = performance.now();
+    liveposms = getlivepositionms(now);
+    livesyncedat = now;
+    serveroffline = true;
+  }
+  onoffline();
+}
+
 export async function polllivestate(textmode, onupdate, onoffline) {
   if (pollinflight) {
     pendingpoll = { textmode: textmode, onupdate: onupdate, onoffline: onoffline };
@@ -217,21 +231,23 @@ export async function polllivestate(textmode, onupdate, onoffline) {
   }
   pollinflight = true;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), fetchtimeoutms);
+  let haderror = false;
+
   try {
     const startedat = performance.now();
     const query = textmode && textmode !== 'normal' ? `?mode=${encodeURIComponent(textmode)}` : '';
-    const response = await fetch(`/api/state${query}`, { cache: 'no-store' });
+    const response = await fetch(`/api/state${query}`, { cache: 'no-store', signal: controller.signal });
     if (!response.ok) {
-      consecutiveerrors += 1;
-      if (consecutiveerrors >= 3) {
-        serveroffline = true;
-      }
-      onoffline();
+      haderror = true;
+      recorderror(onoffline);
       return;
     }
 
     const next = await response.json();
     const finishedat = performance.now();
+    const wasoffline = serveroffline;
     consecutiveerrors = 0;
     serveroffline = false;
 
@@ -258,8 +274,15 @@ export async function polllivestate(textmode, onupdate, onoffline) {
       return;
     }
 
+    if (typeof next.positionms !== 'number' || !Number.isFinite(next.positionms)) {
+      haderror = true;
+      recorderror(onoffline);
+      return;
+    }
+
     const nexttrackid = (next.track && next.track.id) || '';
     const samesongplaying =
+      !wasoffline &&
       livetrackid === nexttrackid &&
       livestate &&
       livestate.status === 'Playing' &&
@@ -282,7 +305,7 @@ export async function polllivestate(textmode, onupdate, onoffline) {
 
     const halfroundtrip = Math.max(0, finishedat - startedat) / 2;
     const sampleoffset =
-      typeof next.readms === 'number'
+      typeof next.readms === 'number' && Number.isFinite(next.readms)
         ? Math.min(250, Math.max(0, next.readms))
         : Math.min(200, halfroundtrip);
 
@@ -292,7 +315,7 @@ export async function polllivestate(textmode, onupdate, onoffline) {
     }
 
     let predictedpos = serverpos;
-    if (hasliveplayer()) {
+    if (!wasoffline && hasliveplayer()) {
       predictedpos = getlivepositionms(finishedat);
     }
 
@@ -316,33 +339,39 @@ export async function polllivestate(textmode, onupdate, onoffline) {
     livesyncedat = finishedat;
     onupdate();
   } catch {
-    consecutiveerrors += 1;
-    if (consecutiveerrors >= 3) {
-      serveroffline = true;
-    }
-    onoffline();
+    haderror = true;
+    recorderror(onoffline);
   } finally {
+    clearTimeout(timer);
     pollinflight = false;
-    if (pendingpoll) {
-      const queued = pendingpoll;
-      pendingpoll = null;
+    const queued = pendingpoll;
+    pendingpoll = null;
+    // drop queued poll after an error so the regular interval handles backoff
+    if (queued && !haderror) {
       polllivestate(queued.textmode, queued.onupdate, queued.onoffline);
     }
   }
 }
 
 export async function sendplayercontrol(action, textmode, onupdate, onoffline) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), fetchtimeoutms);
   try {
     const res = await fetch('/api/control', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: action }),
       cache: 'no-store',
+      signal: controller.signal,
     });
     if (res.ok) {
       polllivestate(textmode, onupdate, onoffline);
+    } else {
+      console.warn(`control "${action}" failed: http ${res.status}`);
     }
   } catch {
-    onoffline();
+    recorderror(onoffline);
+  } finally {
+    clearTimeout(timer);
   }
 }
