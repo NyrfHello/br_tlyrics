@@ -97,8 +97,8 @@ export const bgcolors = [
   },
 ];
 
-export const whiteindex = 0;
-export const blackindex = 10;
+export const whiteindex = bgcolors.findIndex((c) => c.name === 'white');
+export const blackindex = bgcolors.findIndex((c) => c.name === 'black');
 export const musicnote = '♫';
 export const idlemodes = ['title', 'dots', 'note'];
 export const textmodes = ['normal', 'romaji', 'translation'];
