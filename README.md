@@ -21,9 +21,10 @@ node --test
 ## How lyrics are resolved
 Sync quality takes priority over source order:
 1. Word-synced ELRC sidecar (`.elrc` / `.lrc`) or embedded tag (`format_tags` + `stream_tags` via `ffprobe`)
-2. Line-synced sidecar or embedded tag
-3. Line-synced [LRCLIB](https://lrclib.net) online fallback
-4. Plain unsynced sidecar, embedded, or LRCLIB lyrics
+2. Online word-synced TTML (via `lyrics-api.boidu.dev`, cached entries only; no API key, no disk cache)
+3. Line-synced sidecar, embedded tag, or online TTML
+4. Line-synced [LRCLIB](https://lrclib.net) online fallback
+5. Plain unsynced sidecar, embedded, or LRCLIB lyrics
 
 Single-line stamped tags are downgraded to plain lyrics consistently across all sources. Apple Music / ELRC vocalist prefixes (`v1:`, `v2:`, `bg:`) are stripped, Latin syllable-split tags (`ba<ts>by`) are merged back into whole words, spaceless CJK/Hangul inline tags stay separate, and empty break timestamps close the preceding line. Only the currently playing song is kept in memory on the server (browser `localStorage` stores per-track sync offsets up to `±30s`).
 

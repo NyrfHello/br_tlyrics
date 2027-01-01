@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { parselrc } from '../lib/lrc.mjs';
 import { packagelyrics, getwordweight } from '../lib/paragraphs.mjs';
 import { fetchlrcliblyrics } from '../lib/lrclib.mjs';
+import { parsettml } from '../lib/ttml.mjs';
 import { romanizetext, detectlanguage, transformlyrics } from '../lib/text-modes.mjs';
 
 function waituntil(fn, timeoutms = 3000) {
@@ -52,6 +53,8 @@ test('parselrc handles offsets, chorus repeats, break stamps, cjk, and malformed
   assert.equal(parselrc('[00:10.1234]good').lines[0].timems, 10123);
   assert.equal(parselrc('[00:10.00]<00:10.00>v1: hello').lines[0].text, 'hello');
   assert.equal(parselrc('[00:10.00]♪').lines.length, 0);
+  assert.equal(parselrc('[00:00.00]🎶\n[00:06.71]first\n[00:09.00]second').lines[0].timems, 6710);
+  assert.equal(parselrc('[00:10.00]🎵🎼').lines.length, 0);
   assert.equal(parselrc('\ufeff[00:01.00]bom ok').lines[0].text, 'bom ok');
 });
 
@@ -71,6 +74,13 @@ test('packagelyrics handles simultaneous lines, 1-line downgrade, break cutoff, 
 
   const withbreak = packagelyrics('lrclib', parselrc('[00:48.48]stress relief\n[00:53.26]\n[01:02.18]again'));
   assert.equal(withbreak.paragraphs[0].endms, 53260);
+  // line-level lyrics estimate word-by-word timing within the line span
+  assert.ok(withbreak.paragraphs[0].words[0].timems === 48480);
+  assert.ok(withbreak.paragraphs[0].words[1].timems > 48480);
+
+  // word-synced elrc keeps exact per-word timestamps
+  const elrc = packagelyrics('embedded', parselrc('[00:10.00]<00:10.00>hold <00:13.00>me\n[00:15.00]<00:15.00>now'));
+  assert.deepEqual(elrc.paragraphs[0].words.map((w) => w.timems), [10000, 13000, 15000]);
 
   const pickup = packagelyrics('t', parselrc('[00:10.00]first\n\n[00:10.50]<00:09.00>pickup'));
   assert.ok(pickup.paragraphs[1].startms >= pickup.paragraphs[0].startms);
@@ -78,6 +88,27 @@ test('packagelyrics handles simultaneous lines, 1-line downgrade, break cutoff, 
   assert.equal(getwordweight('café'), 2);
   assert.equal(getwordweight('time'), 1);
   assert.equal(getwordweight('...'), 1);
+});
+
+test('parsettml handles word spans, syllable glue, nested x-bg, line mode, cjk, and duration check', () => {
+  const wordxml = `<tt><body><div begin="1.0" end="5.0"><p begin="1.000" end="3.500"><span begin="1.000" end="1.250">long</span> <span begin="1.500" end="2.000">ba</span><span begin="2.000" end="3.500">by</span> <span ttm:role="x-bg"><span begin="1.600" end="3.000">(bg echo)</span></span></p></div><div><p begin="4.000" end="5.000"><span begin="4.000" end="4.400">愛</span><span begin="4.400" end="4.900">し</span></p></div></body></tt>`;
+  const parsed = parsettml(wordxml, 10000);
+  assert.equal(parsed.synced, true);
+  assert.equal(parsed.lines.length, 2);
+  assert.equal(parsed.lines[0].text, 'long baby');
+  assert.deepEqual(parsed.lines[0].timedwords.map((w) => w.timems), [1000, 1500]);
+  assert.equal(parsed.lines[0].endtimems, 3500);
+  assert.equal(parsed.lines[1].blankbefore, true);
+  assert.equal(parsed.lines[1].timedwords.length, 2);
+
+  const linexml = `<tt><body dur="3:00.000"><div><p begin="10.500" end="13.250">hello &amp; world</p><p begin="14.000" end="16.000">second</p></div></body></tt>`;
+  const lineparsed = parsettml(linexml, 180000);
+  assert.equal(lineparsed.lines[0].text, 'hello & world');
+  assert.equal(lineparsed.lines[0].timedwords, null);
+  assert.equal(lineparsed.lines[0].endtimems, 13250);
+
+  // mismatched body duration is rejected
+  assert.equal(parsettml(linexml, 60000).lines.length, 0);
 });
 
 test('lrclib preserves dakuten, deduplicates overlap, skips bad syncedLyrics, and stops on 429', async () => {
@@ -123,7 +154,73 @@ test('lrclib preserves dakuten, deduplicates overlap, skips bad syncedLyrics, an
     const dup = await fetchlrcliblyrics({ title: 'love love love (vocal: gregor)', artist: 'Art', album: '' }, 180000);
     assert.equal(dup.paragraphs[0].words[0].text, 'good');
 
-    // 3. 429 stops remaining fallback searches immediately
+    // 3. Reject out-of-range synced timestamps (and their poisoned plainLyrics) even if declared duration matches
+    queue.push(
+      () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => ({
+          trackName: 'Mind Test',
+          artistName: 'Art',
+          duration: 170,
+          syncedLyrics: '[00:00.74]reversed\n[06:05.80]too late',
+          plainLyrics: 'reversed\ntoo late',
+        }),
+      }),
+      () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => [
+          {
+            trackName: 'Mind Test',
+            artistName: 'Art',
+            duration: 170,
+            syncedLyrics: '[02:52.96]after end\n[06:05.86]way late',
+            plainLyrics: 'after end\nway late',
+          },
+          {
+            trackName: 'Mind Test',
+            artistName: 'Art',
+            duration: 170,
+            syncedLyrics: '[00:03.00]good start\n[02:45.00]good end',
+          },
+        ],
+      }),
+    );
+    const bounded = await fetchlrcliblyrics({ title: 'Mind Test', artist: 'Art', album: '' }, 170000);
+    assert.equal(bounded.paragraphs[0].words[0].text, 'good');
+
+    // 4. Re-upload title containing full title + artist matches only on tight duration (<=3s) and matching modifiers
+    queue.push(
+      () => ({ status: 404, ok: false, headers: new Headers() }),
+      () => ({ status: 200, ok: true, headers: new Headers(), json: async () => [] }),
+      () => ({ status: 200, ok: true, headers: new Headers(), json: async () => [] }),
+      () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => [
+          {
+            trackName: 'Mind Edit by Cool Band (Live)',
+            artistName: 'Uploader',
+            duration: 170,
+            syncedLyrics: '[00:01.00]wrong live\n[00:05.00]end',
+          },
+          {
+            trackName: 'Mind Edit by Cool Band Lyrics (no reverse)',
+            artistName: 'Uploader',
+            duration: 171,
+            syncedLyrics: '[00:03.00]forward line\n[02:46.00]final line',
+          },
+        ],
+      }),
+    );
+    const reup = await fetchlrcliblyrics({ title: 'Mind Edit', artist: 'Cool Band', album: '' }, 170000);
+    assert.equal(reup.paragraphs[0].words[0].text, 'forward');
+
+    // 5. 429 stops remaining fallback searches immediately
     const beforecount = seen.length;
     queue.push(() => ({ status: 429, ok: false, headers: new Headers({ 'retry-after': '1' }) }));
     const limited = await fetchlrcliblyrics({ title: 'RateTest', artist: 'Art', album: '' }, 180000);
@@ -262,6 +359,90 @@ test('live.js handles offline snapshot, recovery snap, non-finite positionms, an
     });
     await live.polllivestate('normal', noop, noop);
     assert.equal(live.getlivedisplay(fakenow, 'title', 0).text, 'hello world');
+
+    // precise: true snaps drift >= 150ms immediately instead of waiting for 600ms mpris deadzone
+    responses.push({
+      bootid: 1,
+      seq: 3,
+      readms: 0,
+      precise: true,
+      hasplayer: true,
+      player: 'audacious',
+      status: 'Playing',
+      positionms: 1000,
+      durationms: 60000,
+      track: { id: 'h2', title: 'Precise', artist: 'A', album: '' },
+      lyrics: {
+        status: 'ready',
+        source: 'lrclib',
+        synced: true,
+        wordsynced: false,
+        paragraphs: [
+          {
+            startms: 500,
+            endms: 10000,
+            words: [{ text: 'one', timems: 500 }, { text: 'two', timems: 1180 }],
+          },
+        ],
+      },
+    });
+    await live.polllivestate('normal', noop, noop);
+    assert.equal(live.getlivedisplay(fakenow, 'title', 0).text, 'one');
+    responses.push({
+      bootid: 1,
+      seq: 4,
+      readms: 0,
+      precise: true,
+      hasplayer: true,
+      player: 'audacious',
+      status: 'Playing',
+      positionms: 1200,
+      durationms: 60000,
+      track: { id: 'h2', title: 'Precise', artist: 'A', album: '' },
+      lyrics: {
+        status: 'ready',
+        source: 'lrclib',
+        synced: true,
+        wordsynced: false,
+        paragraphs: [
+          {
+            startms: 500,
+            endms: 10000,
+            words: [{ text: 'one', timems: 500 }, { text: 'two', timems: 1180 }],
+          },
+        ],
+      },
+    });
+    await live.polllivestate('normal', noop, noop);
+    assert.equal(live.getlivedisplay(fakenow, 'title', 0).text, 'one two');
+
+    // gaps under 3s keep the previous line instead of flashing the note; >=3s shows the note
+    responses.push({
+      bootid: 1,
+      seq: 5,
+      readms: 0,
+      precise: true,
+      hasplayer: true,
+      player: 'audacious',
+      status: 'Playing',
+      positionms: 2500,
+      durationms: 60000,
+      track: { id: 'h3', title: 'Gaps', artist: 'A', album: '' },
+      lyrics: {
+        status: 'ready',
+        source: 'lrclib',
+        synced: true,
+        wordsynced: false,
+        paragraphs: [
+          { startms: 500, endms: 2000, words: [{ text: 'short', timems: 500 }] },
+          { startms: 4000, endms: 5000, words: [{ text: 'next', timems: 4000 }] },
+          { startms: 9000, endms: 10000, words: [{ text: 'after', timems: 9000 }] },
+        ],
+      },
+    });
+    await live.polllivestate('normal', noop, noop);
+    assert.equal(live.getlivedisplay(fakenow, 'note', 0).text, 'short');
+    assert.equal(live.getlivedisplay(fakenow + 3000, 'note', 0).single, true);
   } finally {
     Object.defineProperty(globalThis, 'performance', { value: origperf, configurable: true });
     globalThis.fetch = origfetch;
