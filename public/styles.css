@@ -6,14 +6,6 @@
   font-display: swap;
 }
 
-@font-face {
-  font-family: "Liberation Sans Narrow";
-  src: url("/fonts/LiberationSansNarrow-Bold.ttf") format("truetype");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root {
   --bg: #ffffff;
   --ink: #000000;
@@ -33,7 +25,7 @@ body {
   overflow: hidden;
   background: var(--bg);
   color: var(--ink);
-  font-family: "Arial Narrow", "Liberation Sans Narrow", "Nimbus Sans Narrow", "Open Sans Condensed", "DejaVu Sans Condensed", "Noto Sans CJK KR", "Noto Sans CJK JP", sans-serif;
+  font-family: "Arial Narrow", "Liberation Sans Narrow", "Nimbus Sans Narrow", "Open Sans Condensed", "DejaVu Sans Condensed", "Noto Sans CJK KR", "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", sans-serif;
 }
 
 :fullscreen,
@@ -46,6 +38,7 @@ main {
   position: relative;
   width: 100%;
   height: 100%;
+  padding-bottom: 52px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -53,8 +46,8 @@ main {
 
 /* Square brat container: growing paragraph reflows and auto-fits inside */
 .brat-box {
-  width: min(82vw, 76vh, 660px);
-  height: min(82vw, 76vh, 660px);
+  width: min(82vw, 72vh, 660px);
+  height: min(82vw, 72vh, 660px);
   padding: 20px;
   display: flex;
   align-items: center;
@@ -65,15 +58,16 @@ main {
 .stage {
   width: 100%;
   font-weight: 400;
-  line-height: 0.98;
-  letter-spacing: -0.025em;
+  line-height: 1.06;
+  letter-spacing: -0.012em;
   text-transform: lowercase;
   text-align: justify;
-  text-align-last: justify;
+  text-align-last: left;
   color: var(--ink);
   filter: blur(1.3px);
   user-select: none;
   word-break: normal;
+  /* keep normal so findbestfontsize shrinks long words onto one line instead of splitting them */
   overflow-wrap: normal;
   hyphens: none;
   transform: translateZ(0);
@@ -82,6 +76,10 @@ main {
 .stage.single {
   text-align: center;
   text-align-last: center;
+}
+
+.stage .word {
+  white-space: nowrap;
 }
 
 .stage-measure {
@@ -108,7 +106,7 @@ body[data-style="outline"] .stage {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
   font-size: 12px;
   color: var(--hud-ink);
@@ -130,13 +128,20 @@ body[data-hud="hidden"] * {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: min(92vw, 680px);
+  max-width: min(94vw, 760px);
   padding: 6px 10px;
   border-radius: 999px;
   background: var(--hud-bg);
   backdrop-filter: blur(6px);
   overflow: hidden;
   white-space: nowrap;
+}
+
+.pill-keys {
+  flex-wrap: wrap;
+  border-radius: 14px;
+  row-gap: 4px;
+  white-space: normal;
 }
 
 .track-label {
