@@ -172,8 +172,8 @@ export function getlivedisplay(now, idlemode, syncoffsetms) {
   const active = paragraphs[activeindex];
   const next = paragraphs[activeindex + 1];
 
-  // 6. instrumental break (skip tiny gaps under 1.2s so it doesn't blink)
-  const longgap = !next || next.startms - active.endms >= 1200;
+  // 6. instrumental break (skip gaps under 3s so mid-verse breaths don't flash the note)
+  const longgap = !next || next.startms - active.endms >= 3000;
   if (posms > active.endms && longgap) {
     return { source: source, hudtrack: hudtrack, text: fallback, single: true, blockkey: null };
   }
@@ -290,6 +290,7 @@ export async function polllivestate(textmode, onupdate, onoffline) {
 
     // audacious updates mpris position in ~250ms steps; skip repeated non-zero ticks briefly
     const isduplicatetick =
+      !next.precise &&
       samesongplaying &&
       next.positionms > 0 &&
       lastrawserverpos !== null &&
@@ -320,8 +321,16 @@ export async function polllivestate(textmode, onupdate, onoffline) {
     }
 
     const drift = serverpos - predictedpos;
-    // deadzone matches ~250ms quantized mpris ticks so words never jitter or flash backward
-    if (!samesongplaying || Math.abs(drift) >= 600) {
+    if (next.precise) {
+      if (!samesongplaying || Math.abs(drift) >= 150) {
+        liveposms = serverpos;
+      } else if (Math.abs(drift) > 40) {
+        liveposms = predictedpos + drift * 0.5;
+      } else {
+        liveposms = predictedpos;
+      }
+    } else if (!samesongplaying || Math.abs(drift) >= 600) {
+      // deadzone matches ~250ms quantized mpris ticks so words never jitter or flash backward
       liveposms = serverpos;
     } else if (drift > 180) {
       liveposms = predictedpos + drift * 0.35;

@@ -123,6 +123,7 @@ async function handleapistate(res, url, ishead) {
       status: active.status,
       positionms: active.positionms,
       durationms: active.durationms,
+      precise: Boolean(active.precise),
       track: {
         id: hashid(active.track.id),
         title: active.track.title,
