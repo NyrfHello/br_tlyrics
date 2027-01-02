@@ -58,10 +58,11 @@ main {
 .stage {
   width: 100%;
   font-weight: 400;
-  line-height: 1.06;
-  letter-spacing: -0.012em;
+  line-height: 1.12;
+  letter-spacing: -0.005em;
   text-transform: lowercase;
-  text-align: justify;
+  /* left-align prevents stretched justify gaps when words reveal and wrap one by one */
+  text-align: left;
   text-align-last: left;
   color: var(--ink);
   filter: blur(1.3px);
@@ -166,4 +167,98 @@ body[data-hud="hidden"] * {
   border: 1px solid currentColor;
   font-size: 11px;
   opacity: 0.9;
+}
+
+.lang-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.25);
+  pointer-events: auto;
+}
+
+.lang-overlay[hidden] {
+  display: none;
+}
+
+.lang-panel {
+  width: min(92vw, 360px);
+  max-height: min(76vh, 480px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--hud-ink);
+  border: 1px solid var(--hud-ink);
+  font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+  font-size: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+
+.lang-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.lang-search {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hud-ink);
+  background: var(--hud-bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.lang-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lang-option {
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lang-option:hover,
+.lang-option[data-active="true"] {
+  background: var(--hud-bg);
+}
+
+.lang-option[aria-selected="true"] {
+  font-weight: 700;
+}
+
+.lang-code {
+  opacity: 0.65;
+}
+
+.lang-empty {
+  padding: 12px 10px;
+  opacity: 0.7;
+  text-align: center;
 }
