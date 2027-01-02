@@ -7,6 +7,7 @@ import { packagelyrics, getwordweight } from '../lib/paragraphs.mjs';
 import { fetchlrcliblyrics } from '../lib/lrclib.mjs';
 import { parsettml } from '../lib/ttml.mjs';
 import { romanizetext, detectlanguage, transformlyrics } from '../lib/text-modes.mjs';
+import { compactcjkspaces } from '../lib/shared.mjs';
 
 function waituntil(fn, timeoutms = 3000) {
   return new Promise((resolve, reject) => {
@@ -109,6 +110,23 @@ test('parsettml handles word spans, syllable glue, nested x-bg, line mode, cjk, 
 
   // mismatched body duration is rejected
   assert.equal(parsettml(linexml, 60000).lines.length, 0);
+
+  // <br/> keeps words separated instead of gluing them together
+  const brxml = `<tt><body><div><p begin="1.0" end="4.0">hello<br/>world</p><p begin="5.0" end="7.0">next</p></div></body></tt>`;
+  assert.equal(parsettml(brxml, 10000).lines[0].text, 'hello world');
+
+  // unsorted sections clear stale blankbefore flags after sorting
+  const unsortedxml = `<tt><body><div><p begin="10.0" end="12.0">late</p></div><div><p begin="2.0" end="4.0">early</p></div></body></tt>`;
+  const unsortedparsed = parsettml(unsortedxml, 20000);
+  assert.equal(unsortedparsed.lines[0].text, 'early');
+  assert.equal(unsortedparsed.lines[0].blankbefore, false);
+
+  // offset time units (s, ms, m) are parsed cleanly
+  const unitxml = `<tt><body><div><p begin="1.5s" end="3.5s">one</p><p begin="4500ms" end="6000ms">two</p></div></body></tt>`;
+  const unitparsed = parsettml(unitxml, 10000);
+  assert.equal(unitparsed.lines.length, 2);
+  assert.equal(unitparsed.lines[0].timems, 1500);
+  assert.equal(unitparsed.lines[1].timems, 4500);
 });
 
 test('lrclib preserves dakuten, deduplicates overlap, skips bad syncedLyrics, and stops on 429', async () => {
@@ -220,7 +238,67 @@ test('lrclib preserves dakuten, deduplicates overlap, skips bad syncedLyrics, an
     const reup = await fetchlrcliblyrics({ title: 'Mind Edit', artist: 'Cool Band', album: '' }, 170000);
     assert.equal(reup.paragraphs[0].words[0].text, 'forward');
 
-    // 5. 429 stops remaining fallback searches immediately
+    // 5. Reject unrelated artist for exact 1-word title (including 1-token substring artist) and check album modifiers
+    queue.push(
+      () => ({ status: 404, ok: false, headers: new Headers() }),
+      () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => [
+          {
+            trackName: 'Home',
+            artistName: 'Completely Different Band',
+            duration: 185,
+            syncedLyrics: '[00:01.00]wrong artist\n[00:05.00]oops',
+          },
+          {
+            trackName: 'Home',
+            artistName: 'Nat King Cole',
+            duration: 180,
+            syncedLyrics: '[00:01.00]wrong king\n[00:05.00]oops',
+          },
+        ],
+      }),
+      () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => [],
+      }),
+      () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => [],
+      }),
+    );
+    const wrongart = await fetchlrcliblyrics({ title: 'Home', artist: 'King', album: '' }, 180000);
+    assert.equal(wrongart, null);
+
+    queue.push(
+      () => ({ status: 404, ok: false, headers: new Headers() }),
+      () => ({ status: 200, ok: true, headers: new Headers(), json: async () => [] }),
+      () => ({ status: 200, ok: true, headers: new Headers(), json: async () => [] }),
+      () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => [
+          {
+            trackName: 'Cool Song by Real Artist',
+            albumName: 'Cool Song (Live)',
+            artistName: 'Uploader',
+            duration: 180,
+            syncedLyrics: '[00:01.00]wrong live album\n[00:05.00]oops',
+          },
+        ],
+      }),
+    );
+    const livealbum = await fetchlrcliblyrics({ title: 'Cool Song', artist: 'Real Artist', album: '' }, 180000);
+    assert.equal(livealbum, null);
+
+    // 6. 429 stops remaining fallback searches immediately
     const beforecount = seen.length;
     queue.push(() => ({ status: 429, ok: false, headers: new Headers({ 'retry-after': '1' }) }));
     const limited = await fetchlrcliblyrics({ title: 'RateTest', artist: 'Art', album: '' }, 180000);
@@ -234,7 +312,12 @@ test('lrclib preserves dakuten, deduplicates overlap, skips bad syncedLyrics, an
 test('text-modes romanizes jamo/halfwidth, keeps per-mode slots, decodes entities, and checks 403 details', async () => {
   assert.equal(romanizetext('ㅋㅋㅋ'), 'kkk');
   assert.equal(romanizetext('ｱｲｳ'), 'aiu');
+  assert.equal(romanizetext('シェ ジェ チェ ヴァ ツァ'), 'she je che va tsa');
+  assert.equal(romanizetext('あっっ'), 'a');
   assert.equal(detectlanguage('안녕 あ'), 'ko');
+  assert.equal(compactcjkspaces('東 京 の 夜'), '東京の夜');
+  assert.equal(compactcjkspaces('日 々'), '日々');
+  assert.equal(compactcjkspaces('안녕 친구야'), '안녕 친구야');
 
   const origfetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -296,6 +379,44 @@ test('text-modes romanizes jamo/halfwidth, keeps per-mode slots, decodes entitie
       return r.status === 'ready' ? r : null;
     });
     assert.ok(simres.paragraphs[0].words.every((w) => w.timems === 10000));
+
+    // spaced word-synced CJK lines are compacted before hitting Google/kanjiapi
+    const seenqueries = [];
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes('translate.googleapis.com')) {
+        seenqueries.push(String(opts && opts.body ? opts.body.get('q') : ''));
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          json: async () => [[['Tokyo night\n◆\nnext'], [null, null, null, 'tōkyō no yoru\n◆\ntsugi']]],
+        };
+      }
+      return { status: 500, ok: false, headers: new Headers() };
+    };
+    const cjksync = packagelyrics('ttml', parselrc('[00:01.00]<00:01.00>東<00:01.30>京<00:01.60>の<00:01.90>夜\n[00:03.00]次'));
+    transformlyrics('cjk-compact', cjksync, 'romaji');
+    await waituntil(() => {
+      const r = transformlyrics('cjk-compact', cjksync, 'romaji');
+      return r.paragraphs[0].words.map((w) => w.text).join(' ').includes('tōkyō');
+    });
+    assert.ok(seenqueries[0].includes('東京の夜'), `expected compacted query, got: ${seenqueries[0]}`);
+
+    // Google 403 sets rate-limit flag (quotafinished) instead of failing silently
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('translate.googleapis.com')) {
+        return { status: 403, ok: false, headers: new Headers() };
+      }
+      return { status: 500, ok: false, headers: new Headers() };
+    };
+    const g403pkg = packagelyrics('embedded', parselrc('[00:01.00]こんにちは\n[00:05.00]世界'));
+    transformlyrics('g-403-flag', g403pkg, 'translation');
+    const g403res = await waituntil(() => {
+      const r = transformlyrics('g-403-flag', g403pkg, 'translation');
+      return r.status === 'ready' ? r : null;
+    });
+    assert.equal(g403res.quotafinished, true);
   } finally {
     globalThis.fetch = origfetch;
   }
