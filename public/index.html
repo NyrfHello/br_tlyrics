@@ -30,6 +30,7 @@
         <span><span class="kbd">s</span> style</span>
         <span><span class="kbd">t</span> title</span>
         <span><span class="kbd">l</span> lang</span>
+        <span><span class="kbd">g</span> tl</span>
         <span><span class="kbd">space</span> play</span>
         <span><span class="kbd">← →</span> seek</span>
         <span><span class="kbd">n/p</span> track</span>
@@ -38,6 +39,24 @@
         <span><span class="kbd">d</span> demo</span>
         <span><span class="kbd">h</span> hud</span>
       </span>
+    </div>
+
+    <div class="lang-overlay" id="lang-overlay" hidden>
+      <div class="lang-panel" role="dialog" aria-label="Translation language">
+        <div class="lang-header">
+          <span>translation language</span>
+          <span class="kbd">esc</span>
+        </div>
+        <input
+          class="lang-search"
+          id="lang-search"
+          type="text"
+          placeholder="search language or code..."
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div class="lang-list" id="lang-list" role="listbox"></div>
+      </div>
     </div>
 
     <script type="module" src="/app.js"></script>
