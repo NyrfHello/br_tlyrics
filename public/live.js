@@ -57,7 +57,8 @@ function formatsourcelabel(lyrics, syncoffsetms) {
   if (lyrics.textmode === 'romaji') {
     label += lyrics.quotafinished ? ' · romaji (limit)' : ' · romaji';
   } else if (lyrics.textmode === 'translation') {
-    label += lyrics.quotafinished ? ' · en (limit)' : ' · en';
+    const code = (lyrics.targetlang || 'en').toLowerCase();
+    label += lyrics.quotafinished ? ` · ${code} (limit)` : ` · ${code}`;
   }
   if (serveroffline) {
     label += ' · offline';
@@ -133,7 +134,7 @@ export function getlivedisplay(now, idlemode, syncoffsetms) {
 
   let source = formatsourcelabel(lyrics, syncoffsetms);
   if (isloadingnext) {
-    source += rawlyrics.source === 'en' ? ' · translating' : ' · loading';
+    source += rawlyrics.source === 'en' || rawlyrics.targetlang ? ' · translating' : ' · loading';
   }
   const paragraphs = lyrics.paragraphs;
 
@@ -174,8 +175,8 @@ export function getlivedisplay(now, idlemode, syncoffsetms) {
   const active = paragraphs[activeindex];
   const next = paragraphs[activeindex + 1];
 
-  // 6. instrumental break (skip gaps under 3s so mid-verse breaths don't flash the note)
-  const longgap = !next || next.startms - active.endms >= 3000;
+  // 6. instrumental break (skip gaps under 5s so mid-verse breaths and vocal holds don't flash the note)
+  const longgap = !next || next.startms - active.endms >= 5000;
   if (posms > active.endms && longgap) {
     return { source: source, hudtrack: hudtrack, text: fallback, single: true, blockkey: null };
   }
@@ -226,9 +227,9 @@ function recorderror(onoffline) {
   onoffline();
 }
 
-export async function polllivestate(textmode, onupdate, onoffline) {
+export async function polllivestate(textmode, onupdate, onoffline, targetlang) {
   if (pollinflight) {
-    pendingpoll = { textmode: textmode, onupdate: onupdate, onoffline: onoffline };
+    pendingpoll = { textmode: textmode, onupdate: onupdate, onoffline: onoffline, targetlang: targetlang };
     return;
   }
   pollinflight = true;
@@ -239,7 +240,14 @@ export async function polllivestate(textmode, onupdate, onoffline) {
 
   try {
     const startedat = performance.now();
-    const query = textmode && textmode !== 'normal' ? `?mode=${encodeURIComponent(textmode)}` : '';
+    let query = '';
+    if (textmode && textmode !== 'normal') {
+      const params = new URLSearchParams({ mode: textmode });
+      if (textmode === 'translation' && targetlang) {
+        params.set('tl', targetlang);
+      }
+      query = `?${params}`;
+    }
     const response = await fetch(`/api/state${query}`, { cache: 'no-store', signal: controller.signal });
     if (!response.ok) {
       haderror = true;
@@ -359,12 +367,12 @@ export async function polllivestate(textmode, onupdate, onoffline) {
     pendingpoll = null;
     // drop queued poll after an error so the regular interval handles backoff
     if (queued && !haderror) {
-      polllivestate(queued.textmode, queued.onupdate, queued.onoffline);
+      polllivestate(queued.textmode, queued.onupdate, queued.onoffline, queued.targetlang);
     }
   }
 }
 
-export async function sendplayercontrol(action, textmode, onupdate, onoffline) {
+export async function sendplayercontrol(action, textmode, onupdate, onoffline, targetlang) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), fetchtimeoutms);
   try {
@@ -376,7 +384,7 @@ export async function sendplayercontrol(action, textmode, onupdate, onoffline) {
       signal: controller.signal,
     });
     if (res.ok) {
-      polllivestate(textmode, onupdate, onoffline);
+      polllivestate(textmode, onupdate, onoffline, targetlang);
     } else {
       console.warn(`control "${action}" failed: http ${res.status}`);
     }
