@@ -1,19 +1,29 @@
-import { bgcolors, whiteindex, blackindex, idlemodes, textmodes } from './constants.js';
+import { bgcolors, whiteindex, blackindex, idlemodes, textmodes, targetlangs } from './constants.js';
 import { applybackground, sethudmeta, schedulerefit, refittext, showtext, togglestyle, togglehud } from './display.js';
 import { initdemo, setdemoplaying, startdemoparagraph, stopdemo, toggledemoplay, jumpdemoparagraph } from './demo.js';
 import { hasliveplayer, isserveroffline, getcurrenttrackid, getlivedisplay, polllivestate, sendplayercontrol } from './live.js';
 
 const offsetstoragekey = 'bratlyrics.offsets.v1';
+const targetlangstoragekey = 'bratlyrics.targetlang.v1';
 const maxoffsetms = 30000;
 const maxsavedoffsets = 200;
 const hudidledelayms = 3000;
 const pollintervalms = 200;
 const seekthrottlems = 250;
 
+const langoverlay = document.getElementById('lang-overlay');
+const langsearch = document.getElementById('lang-search');
+const langlist = document.getElementById('lang-list');
+const targetlangset = new Set(targetlangs.map((item) => item.code));
+
 let bgindex = whiteindex;
 let autobw = false;
 let idlemodeindex = 0;
 let textmodeindex = 0;
+let targetlang = loadtargetlang();
+let filteredlangs = targetlangs.slice();
+let activeoptionindex = 0;
+let langpickeropen = false;
 let forcedemo = false;
 let lastlyricblockkey = null;
 let wasusingdemo = true;
@@ -29,6 +39,134 @@ function clampoffset(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return 0;
   return Math.max(-maxoffsetms, Math.min(maxoffsetms, Math.round(num)));
+}
+
+function loadtargetlang() {
+  try {
+    const saved = localStorage.getItem(targetlangstoragekey);
+    if (saved && targetlangset.has(saved)) {
+      return saved;
+    }
+  } catch (err) {
+    console.warn('could not read saved target language:', err.message);
+  }
+  return 'en';
+}
+
+function savetargetlang(code) {
+  targetlang = code;
+  try {
+    localStorage.setItem(targetlangstoragekey, code);
+  } catch (err) {
+    console.warn('could not save target language:', err.message);
+  }
+}
+
+function renderlanglist() {
+  langlist.textContent = '';
+  if (filteredlangs.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'lang-empty';
+    empty.textContent = 'no matching language';
+    langlist.appendChild(empty);
+    return;
+  }
+
+  for (let i = 0; i < filteredlangs.length; i += 1) {
+    const item = filteredlangs[i];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'lang-option';
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', item.code === targetlang ? 'true' : 'false');
+    btn.dataset.active = i === activeoptionindex ? 'true' : 'false';
+    const name = document.createElement('span');
+    name.textContent = item.name.toLowerCase();
+    const code = document.createElement('span');
+    code.className = 'lang-code';
+    code.textContent = item.code.toLowerCase();
+    btn.appendChild(name);
+    btn.appendChild(code);
+    btn.addEventListener('click', () => choosepreferredlang(item.code));
+    langlist.appendChild(btn);
+  }
+
+  const activebtn = langlist.children[activeoptionindex];
+  if (activebtn && typeof activebtn.scrollIntoView === 'function') {
+    activebtn.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function filterlanglist() {
+  const query = langsearch.value.trim().toLowerCase();
+  if (!query) {
+    filteredlangs = targetlangs.slice();
+    const currentidx = filteredlangs.findIndex((item) => item.code === targetlang);
+    activeoptionindex = currentidx >= 0 ? currentidx : 0;
+  } else {
+    filteredlangs = targetlangs.filter(
+      (item) => item.name.toLowerCase().includes(query) || item.code.toLowerCase().includes(query),
+    );
+    activeoptionindex = 0;
+  }
+  renderlanglist();
+}
+
+function openlangpicker() {
+  langpickeropen = true;
+  clearhudtimer();
+  document.body.dataset.hud = 'shown';
+  langoverlay.hidden = false;
+  langsearch.value = '';
+  filterlanglist();
+  langsearch.focus();
+}
+
+function closelangpicker() {
+  if (!langpickeropen) return;
+  langpickeropen = false;
+  langoverlay.hidden = true;
+  langsearch.blur();
+  if (document.fullscreenElement || hudmanuallyhidden) {
+    document.body.dataset.hud = 'hidden';
+  } else {
+    schedulehudhide();
+  }
+}
+
+function choosepreferredlang(code) {
+  if (!targetlangset.has(code)) return;
+  savetargetlang(code);
+  closelangpicker();
+  if (!isusingdemo()) {
+    textmodeindex = textmodes.indexOf('translation');
+    lastlyricblockkey = null;
+    polllivestate(activepollmode(), handlepollupdate, handlepolloffline, targetlang);
+  }
+}
+
+function handlelangsearchkeydown(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closelangpicker();
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    if (filteredlangs.length > 0) {
+      activeoptionindex = (activeoptionindex + 1) % filteredlangs.length;
+      renderlanglist();
+    }
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    if (filteredlangs.length > 0) {
+      activeoptionindex = (activeoptionindex - 1 + filteredlangs.length) % filteredlangs.length;
+      renderlanglist();
+    }
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    if (filteredlangs[activeoptionindex]) {
+      choosepreferredlang(filteredlangs[activeoptionindex].code);
+    }
+  }
 }
 
 function loadsyncoffsets() {
@@ -176,10 +314,10 @@ function clearhudtimer() {
 
 function schedulehudhide() {
   clearhudtimer();
-  if (document.fullscreenElement || hudmanuallyhidden) return;
+  if (document.fullscreenElement || hudmanuallyhidden || langpickeropen) return;
   hudidletimer = setTimeout(() => {
     hudidletimer = null;
-    if (!document.fullscreenElement && !hudmanuallyhidden) {
+    if (!document.fullscreenElement && !hudmanuallyhidden && !langpickeropen) {
       document.body.dataset.hud = 'hidden';
     }
   }, hudidledelayms);
@@ -196,11 +334,13 @@ function handlefullscreenchange() {
     clearhudtimer();
     hudbeforefullscreen = document.body.dataset.hud || 'shown';
     hudmanualbeforefullscreen = hudmanuallyhidden;
-    document.body.dataset.hud = 'hidden';
+    if (!langpickeropen) {
+      document.body.dataset.hud = 'hidden';
+    }
   } else {
-    document.body.dataset.hud = hudbeforefullscreen;
+    document.body.dataset.hud = langpickeropen ? 'shown' : hudbeforefullscreen;
     hudmanuallyhidden = hudmanualbeforefullscreen;
-    if (hudbeforefullscreen === 'shown' && !hudmanuallyhidden) {
+    if (hudbeforefullscreen === 'shown' && !hudmanuallyhidden && !langpickeropen) {
       schedulehudhide();
     }
   }
@@ -211,10 +351,25 @@ function sendthrottledseek(action) {
   const now = performance.now();
   if (now - lastseekat < seekthrottlems) return;
   lastseekat = now;
-  sendplayercontrol(action, activepollmode(), handlepollupdate, handlepolloffline);
+  sendplayercontrol(action, activepollmode(), handlepollupdate, handlepolloffline, targetlang);
 }
 
 function handlekeydown(event) {
+  if (langpickeropen) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (
+      event.key === 'Escape' ||
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp' ||
+      (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement))
+    ) {
+      handlelangsearchkeydown(event);
+    } else if (event.target !== langsearch && event.key.toLowerCase() === 'g' && !event.repeat) {
+      event.preventDefault();
+      closelangpicker();
+    }
+    return;
+  }
   if (event.metaKey || event.ctrlKey || event.altKey) return;
 
   const target = event.target;
@@ -257,7 +412,16 @@ function handlekeydown(event) {
     if (isusingdemo()) return;
     textmodeindex = (textmodeindex + 1) % textmodes.length;
     lastlyricblockkey = null;
-    polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+    polllivestate(activepollmode(), handlepollupdate, handlepolloffline, targetlang);
+  } else if (key === 'g') {
+    event.preventDefault();
+    if (event.repeat) return;
+    if (langpickeropen) {
+      closelangpicker();
+    } else {
+      openlangpicker();
+    }
+    handled = false;
   } else if (key === 'f') {
     event.preventDefault();
     if (event.repeat) return;
@@ -268,7 +432,7 @@ function handlekeydown(event) {
     forcedemo = !forcedemo;
     handlepollupdate();
     if (!forcedemo) {
-      polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+      polllivestate(activepollmode(), handlepollupdate, handlepolloffline, targetlang);
     }
   } else if (key === 'h') {
     if (event.repeat) return;
@@ -306,7 +470,7 @@ function handlekeydown(event) {
   } else if (event.code === 'Space') {
     event.preventDefault();
     if (event.repeat) return;
-    sendplayercontrol('toggle', activepollmode(), handlepollupdate, handlepolloffline);
+    sendplayercontrol('toggle', activepollmode(), handlepollupdate, handlepolloffline, targetlang);
   } else if (event.key === 'ArrowRight') {
     event.preventDefault();
     sendthrottledseek('forward');
@@ -315,10 +479,10 @@ function handlekeydown(event) {
     sendthrottledseek('back');
   } else if (key === 'n') {
     if (event.repeat) return;
-    sendplayercontrol('next', activepollmode(), handlepollupdate, handlepolloffline);
+    sendplayercontrol('next', activepollmode(), handlepollupdate, handlepolloffline, targetlang);
   } else if (key === 'p') {
     if (event.repeat) return;
-    sendplayercontrol('prev', activepollmode(), handlepollupdate, handlepolloffline);
+    sendplayercontrol('prev', activepollmode(), handlepollupdate, handlepolloffline, targetlang);
   } else {
     handled = false;
   }
@@ -331,7 +495,7 @@ function handlekeydown(event) {
 function startpolling() {
   if (pollinterval !== null) return;
   pollinterval = setInterval(() => {
-    polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+    polllivestate(activepollmode(), handlepollupdate, handlepolloffline, targetlang);
   }, pollintervalms);
 }
 
@@ -346,7 +510,7 @@ function handlevisibilitychange() {
   if (document.hidden) {
     stoppolling();
   } else {
-    polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+    polllivestate(activepollmode(), handlepollupdate, handlepolloffline, targetlang);
     startpolling();
   }
 }
@@ -357,6 +521,12 @@ initdemo({
   onparagraph: checkautobwswap,
 });
 
+langsearch.addEventListener('input', filterlanglist);
+langoverlay.addEventListener('click', (event) => {
+  if (event.target === langoverlay) {
+    closelangpicker();
+  }
+});
 document.addEventListener('keydown', handlekeydown);
 document.addEventListener('mousemove', revealhud);
 document.addEventListener('pointerdown', revealhud);
@@ -371,6 +541,6 @@ applybackground(bgindex, autobw);
 sethudmeta('demo', 'connecting');
 schedulehudhide();
 startdemoparagraph();
-polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+polllivestate(activepollmode(), handlepollupdate, handlepolloffline, targetlang);
 startpolling();
 requestAnimationFrame(updateloop);
