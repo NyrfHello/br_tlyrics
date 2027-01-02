@@ -1,0 +1,23 @@
+[package]
+name = "brtlyrics-mobile-ffi"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+bindgen-cli = ["uniffi/cli"]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "brtlyrics_mobile"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[dependencies]
+brtlyrics-core = { path = "../core", features = ["tls-webpki-roots"] }
+tokio = { version = "1.55.1", features = ["macros", "rt", "sync", "time"] }
+uniffi = "0.33.0"

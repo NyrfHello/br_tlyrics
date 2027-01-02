@@ -1,0 +1,163 @@
+package dev.brtlyrics.app
+
+import android.graphics.Color
+
+data class BgTheme(
+    val name: String,
+    val bg: Int,
+    val ink: Int,
+    val outline: Int,
+    val hudBg: Int,
+    val hudInk: Int,
+)
+
+enum class StyleMode(val label: String) {
+    BRAT("brat"),
+    OUTLINE("outline");
+
+    fun toggle(): StyleMode = if (this == BRAT) OUTLINE else BRAT
+}
+
+object Constants {
+    const val WHITE_INDEX = 0
+    const val BLACK_INDEX = 10
+    const val MAX_OFFSET_MS = 30_000L
+    const val MAX_SAVED_OFFSETS = 200
+    const val HUD_IDLE_MS = 3_000L
+    const val FADE_MS = 180f
+    const val TOAST_MS = 1_250L
+
+    val BG_COLORS: List<BgTheme> = listOf(
+        BgTheme("white", Color.rgb(255, 255, 255), Color.rgb(0, 0, 0), Color.rgb(217, 217, 217), Color.argb(20, 0, 0, 0), Color.argb(184, 0, 0, 0)),
+        BgTheme("red", Color.rgb(255, 43, 43), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(36, 0, 0, 0), Color.argb(219, 0, 0, 0)),
+        BgTheme("orange", Color.rgb(255, 122, 0), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(31, 0, 0, 0), Color.argb(219, 0, 0, 0)),
+        BgTheme("yellow", Color.rgb(255, 230, 0), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(26, 0, 0, 0), Color.argb(214, 0, 0, 0)),
+        BgTheme("green", Color.rgb(138, 206, 0), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(26, 0, 0, 0), Color.argb(219, 0, 0, 0)),
+        BgTheme("blue", Color.rgb(30, 107, 255), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(41, 255, 255, 255), Color.argb(240, 255, 255, 255)),
+        BgTheme("indigo", Color.rgb(63, 0, 255), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(41, 255, 255, 255), Color.argb(240, 255, 255, 255)),
+        BgTheme("purple", Color.rgb(139, 44, 255), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(41, 255, 255, 255), Color.argb(240, 255, 255, 255)),
+        BgTheme("pink", Color.rgb(255, 110, 199), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(31, 0, 0, 0), Color.argb(219, 0, 0, 0)),
+        BgTheme("cyan", Color.rgb(0, 229, 255), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(26, 0, 0, 0), Color.argb(219, 0, 0, 0)),
+        BgTheme("black", Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.rgb(43, 43, 43), Color.argb(36, 255, 255, 255), Color.argb(224, 255, 255, 255)),
+        BgTheme("gray", Color.rgb(189, 189, 189), Color.rgb(0, 0, 0), Color.rgb(255, 255, 255), Color.argb(26, 0, 0, 0), Color.argb(214, 0, 0, 0)),
+    )
+
+    val DEMO_PARAGRAPHS: List<String> = listOf(
+        "turn it up until the speakers shake we came here just to lose track of every hour tonight",
+        "every single word snaps right onto the screen building line by line until the whole square is full",
+        "late night glow running through the room tap the swatch to flip the color from white all the way to black",
+    )
+
+    val TARGET_LANGS: List<Pair<String, String>> = listOf(
+        "en" to "English",
+        "af" to "Afrikaans",
+        "sq" to "Albanian",
+        "am" to "Amharic",
+        "ar" to "Arabic",
+        "hy" to "Armenian",
+        "as" to "Assamese",
+        "az" to "Azerbaijani",
+        "eu" to "Basque",
+        "be" to "Belarusian",
+        "bn" to "Bengali",
+        "bs" to "Bosnian",
+        "bg" to "Bulgarian",
+        "ca" to "Catalan",
+        "ceb" to "Cebuano",
+        "ny" to "Chichewa",
+        "zh-CN" to "Chinese (Simplified)",
+        "zh-TW" to "Chinese (Traditional)",
+        "co" to "Corsican",
+        "hr" to "Croatian",
+        "cs" to "Czech",
+        "da" to "Danish",
+        "nl" to "Dutch",
+        "eo" to "Esperanto",
+        "et" to "Estonian",
+        "tl" to "Filipino",
+        "fi" to "Finnish",
+        "fr" to "French",
+        "fy" to "Frisian",
+        "gl" to "Galician",
+        "ka" to "Georgian",
+        "de" to "German",
+        "el" to "Greek",
+        "gu" to "Gujarati",
+        "ht" to "Haitian Creole",
+        "ha" to "Hausa",
+        "haw" to "Hawaiian",
+        "he" to "Hebrew",
+        "hi" to "Hindi",
+        "hmn" to "Hmong",
+        "hu" to "Hungarian",
+        "is" to "Icelandic",
+        "ig" to "Igbo",
+        "id" to "Indonesian",
+        "ga" to "Irish",
+        "it" to "Italian",
+        "ja" to "Japanese",
+        "jv" to "Javanese",
+        "kn" to "Kannada",
+        "kk" to "Kazakh",
+        "km" to "Khmer",
+        "rw" to "Kinyarwanda",
+        "ko" to "Korean",
+        "ku" to "Kurdish",
+        "ky" to "Kyrgyz",
+        "lo" to "Lao",
+        "la" to "Latin",
+        "lv" to "Latvian",
+        "lt" to "Lithuanian",
+        "lb" to "Luxembourgish",
+        "mk" to "Macedonian",
+        "mg" to "Malagasy",
+        "ms" to "Malay",
+        "ml" to "Malayalam",
+        "mt" to "Maltese",
+        "mi" to "Maori",
+        "mr" to "Marathi",
+        "mn" to "Mongolian",
+        "my" to "Myanmar (Burmese)",
+        "ne" to "Nepali",
+        "no" to "Norwegian",
+        "or" to "Odia",
+        "ps" to "Pashto",
+        "fa" to "Persian",
+        "pl" to "Polish",
+        "pt" to "Portuguese",
+        "pa" to "Punjabi",
+        "ro" to "Romanian",
+        "ru" to "Russian",
+        "sm" to "Samoan",
+        "gd" to "Scots Gaelic",
+        "sr" to "Serbian",
+        "st" to "Sesotho",
+        "sn" to "Shona",
+        "sd" to "Sindhi",
+        "si" to "Sinhala",
+        "sk" to "Slovak",
+        "sl" to "Slovenian",
+        "so" to "Somali",
+        "es" to "Spanish",
+        "su" to "Sundanese",
+        "sw" to "Swahili",
+        "sv" to "Swedish",
+        "tg" to "Tajik",
+        "ta" to "Tamil",
+        "tt" to "Tatar",
+        "te" to "Telugu",
+        "th" to "Thai",
+        "tr" to "Turkish",
+        "tk" to "Turkmen",
+        "uk" to "Ukrainian",
+        "ur" to "Urdu",
+        "ug" to "Uyghur",
+        "uz" to "Uzbek",
+        "vi" to "Vietnamese",
+        "cy" to "Welsh",
+        "xh" to "Xhosa",
+        "yi" to "Yiddish",
+        "yo" to "Yoruba",
+        "zu" to "Zulu",
+    )
+}
