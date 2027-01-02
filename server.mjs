@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { readactiveplayer, controlplayer } from './lib/player.mjs';
 import { getlyricsfortrack } from './lib/lyrics.mjs';
 import { transformlyrics } from './lib/text-modes.mjs';
+import { normalizetargetlang } from './lib/shared.mjs';
 
 const host = '127.0.0.1';
 const rawport = process.env.PORT;
@@ -106,8 +107,9 @@ async function handleapistate(res, url, ishead) {
 
   const rawmode = url.searchParams.get('mode');
   const mode = rawmode === 'romaji' || rawmode === 'translation' ? rawmode : 'normal';
+  const targetlang = normalizetargetlang(url.searchParams.get('tl'));
   const rawlyrics = getlyricsfortrack(active.track, active.durationms, active.status === 'Playing');
-  const lyrics = transformlyrics(active.track.id, rawlyrics, mode);
+  const lyrics = transformlyrics(active.track.id, rawlyrics, mode, targetlang);
   const serveragems = Math.max(0, Math.round(performance.now() - active.capturedat));
   const readms = Math.round(active.readlatencyms / 2) + serveragems;
 
