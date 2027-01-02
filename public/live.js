@@ -1,6 +1,8 @@
 import { musicnote } from './constants.js';
 
 const fetchtimeoutms = 4000;
+const cjkspacegapregex =
+  /(?<=[\u3005\u3040-\u30ff\u3400-\u9fff\uff65-\uff9f])\s+(?=[\u3005\u3040-\u30ff\u3400-\u9fff\uff65-\uff9f])/g;
 
 let livestate = null;
 let livetrackid = null;
@@ -196,7 +198,7 @@ export function getlivedisplay(now, idlemode, syncoffsetms) {
   return {
     source: source,
     hudtrack: hudtrack,
-    text: visiblewords.join(' '),
+    text: visiblewords.join(' ').replace(cjkspacegapregex, ''),
     single: null,
     blockkey: `${track.id || ''}::s::${activeindex}`,
   };
