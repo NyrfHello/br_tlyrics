@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { parselrc } from '../lib/lrc.mjs';
 import { packagelyrics, getwordweight } from '../lib/paragraphs.mjs';
+import { getlyricsfortrack } from '../lib/lyrics.mjs';
 import { fetchlrcliblyrics } from '../lib/lrclib.mjs';
 import { parsettml } from '../lib/ttml.mjs';
 import { romanizetext, detectlanguage, transformlyrics } from '../lib/text-modes.mjs';
-import { compactcjkspaces } from '../lib/shared.mjs';
+import { compactcjkspaces, normalizetargetlang } from '../lib/shared.mjs';
 
 function waituntil(fn, timeoutms = 3000) {
   return new Promise((resolve, reject) => {
@@ -85,6 +89,26 @@ test('packagelyrics handles simultaneous lines, 1-line downgrade, break cutoff, 
 
   const pickup = packagelyrics('t', parselrc('[00:10.00]first\n\n[00:10.50]<00:09.00>pickup'));
   assert.ok(pickup.paragraphs[1].startms >= pickup.paragraphs[0].startms);
+
+  // 1-word continuation lines without a real break merge into neighbor instead of stranding alone
+  const orphan = packagelyrics(
+    'lrclib',
+    parselrc(
+      "[00:10.00]When you say you love me, that make me crazy\n[00:13.00]Haha\n[00:14.00]Don't go look at me with that look in your eye",
+    ),
+  );
+  assert.ok(orphan.paragraphs.every((p) => p.words.length > 1));
+
+  // 1-word line separated by a real gap stays standalone
+  const standalone = packagelyrics('lrclib', parselrc('[00:10.00]first full lyric line here\n[00:20.00]Discord!\n[00:30.00]second full lyric line here'));
+  assert.equal(standalone.paragraphs.length, 3);
+  assert.equal(standalone.paragraphs[1].words[0].text, 'Discord!');
+
+  // coarse whole-second line-synced tags are flagged so millisecond-accurate ttml can upgrade them
+  const coarse = packagelyrics('embedded', parselrc('[00:09.00]a\n[00:11.00]b\n[00:17.00]c\n[00:20.00]d'));
+  const precise = packagelyrics('ttml', parselrc('[00:09.69]a\n[00:11.27]b\n[00:16.66]c\n[00:20.18]d'));
+  assert.equal(coarse.coarsesynced, true);
+  assert.equal(precise.coarsesynced, false);
 
   assert.equal(getwordweight('café'), 2);
   assert.equal(getwordweight('time'), 1);
@@ -380,6 +404,24 @@ test('text-modes romanizes jamo/halfwidth, keeps per-mode slots, decodes entitie
     });
     assert.ok(simres.paragraphs[0].words.every((w) => w.timems === 10000));
 
+    // held final word in word-synced song pins translated last word to real onset instead of dragging into the hold
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      json: async () => [[['Dengan menempelkannya pada Anda\n◆\nberikutnya']]],
+    });
+    const held = packagelyrics(
+      'ttml',
+      parselrc('[01:13.711]<01:13.711>By <01:13.991>the <01:14.220>glue <01:14.746>onto <01:15.711>you<01:19.162>\n[01:20.029]<01:20.029>next'),
+    );
+    transformlyrics('held-word', held, 'translation', 'id');
+    const heldres = await waituntil(() => {
+      const r = transformlyrics('held-word', held, 'translation', 'id');
+      return r.status === 'ready' ? r : null;
+    });
+    assert.equal(heldres.paragraphs[0].words.at(-2).timems, 75711);
+
     // spaced word-synced CJK lines are compacted before hitting Google/kanjiapi
     const seenqueries = [];
     globalThis.fetch = async (url, opts) => {
@@ -403,7 +445,91 @@ test('text-modes romanizes jamo/halfwidth, keeps per-mode slots, decodes entitie
     });
     assert.ok(seenqueries[0].includes('東京の夜'), `expected compacted query, got: ${seenqueries[0]}`);
 
-    // Google 403 sets rate-limit flag (quotafinished) instead of failing silently
+    // target language normalization and non-English target (translates English lines, resets slot on target change)
+    assert.equal(normalizetargetlang('zh-cn'), 'zh-CN');
+    assert.equal(normalizetargetlang('mni-mtei'), 'mni-Mtei');
+    assert.equal(normalizetargetlang('id'), 'id');
+    assert.equal(normalizetargetlang('en&foo=1'), 'en');
+    assert.equal(normalizetargetlang(''), 'en');
+
+    const seenurls = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      seenurls.push(u);
+      if (u.includes('tl=id')) {
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          json: async () => [[['halo sayang\n◆\naku mencintaimu']]],
+        };
+      }
+      if (u.includes('tl=ja')) {
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          json: async () => [[['やあベイビー\n◆\n愛してる']]],
+        };
+      }
+      return { status: 500, ok: false, headers: new Headers() };
+    };
+    const enpkg = packagelyrics('embedded', parselrc('[00:01.00]hello baby\n[00:05.00]I love you'));
+    const loadingid = transformlyrics('en-targets', enpkg, 'translation', 'id');
+    assert.equal(loadingid.status, 'loading');
+    assert.equal(loadingid.targetlang, 'id');
+    const idres = await waituntil(() => {
+      const r = transformlyrics('en-targets', enpkg, 'translation', 'id');
+      return r.status === 'ready' ? r : null;
+    });
+    assert.equal(idres.targetlang, 'id');
+    assert.equal(idres.paragraphs[0].words.map((w) => w.text).join(' '), 'halo sayang');
+    assert.equal(idres.paragraphs[1].words.map((w) => w.text).join(' '), 'aku mencintaimu');
+    assert.ok(seenurls.some((u) => u.includes('tl=id')));
+
+    // switching target from id to ja invalidates stale id slot and fetches ja
+    const loadingja = transformlyrics('en-targets', enpkg, 'translation', 'ja');
+    assert.equal(loadingja.status, 'loading');
+    assert.equal(loadingja.targetlang, 'ja');
+    const jares = await waituntil(() => {
+      const r = transformlyrics('en-targets', enpkg, 'translation', 'ja');
+      return r.status === 'ready' ? r : null;
+    });
+    assert.equal(jares.targetlang, 'ja');
+    assert.equal(jares.paragraphs[0].words.map((w) => w.text).join(' '), 'やあベイビー');
+    assert.equal(jares.paragraphs[1].words.map((w) => w.text).join(' '), '愛してる');
+
+    // Japanese lyrics targeting ja skip external translation calls
+    const beforeja = seenurls.length;
+    const japkg = packagelyrics('embedded', parselrc('[00:01.00]こんにちは\n[00:05.00]ありがとう'));
+    transformlyrics('ja-same', japkg, 'translation', 'ja');
+    const jasameres = await waituntil(() => {
+      const r = transformlyrics('ja-same', japkg, 'translation', 'ja');
+      return r.status === 'ready' ? r : null;
+    });
+    assert.equal(jasameres.targetlang, 'ja');
+    assert.equal(seenurls.length, beforeja);
+
+    // normal-length translated line with a comma stays 1 paragraph instead of splitting into tiny chunks
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      json: async () => [[['Tolong, aku ingin menahannya seperti yang mereka lakukan di Texas\n◆\nIntuisi LoveGame, mainkan kartu']]],
+    });
+    const pfp = packagelyrics(
+      'ttml',
+      parselrc("[00:24.00]I wanna hold 'em like they do in Texas, please\n[00:32.00]LoveGame intuition, play the cards"),
+    );
+    transformlyrics('pf-para', pfp, 'translation', 'id');
+    const pfres = await waituntil(() => {
+      const r = transformlyrics('pf-para', pfp, 'translation', 'id');
+      return r.status === 'ready' ? r : null;
+    });
+    assert.equal(pfres.paragraphs.length, pfp.paragraphs.length);
+    assert.equal(pfres.paragraphs[0].words.map((w) => w.text).join(' '), 'Tolong, aku ingin menahannya seperti yang mereka lakukan di Texas');
+
+    // Google 403 sets rate-limit flag (quotafinished) instead of failing silently (run last due to cooldown)
     globalThis.fetch = async (url) => {
       if (String(url).includes('translate.googleapis.com')) {
         return { status: 403, ok: false, headers: new Headers() };
@@ -428,7 +554,9 @@ test('live.js handles offline snapshot, recovery snap, non-finite positionms, an
   const origfetch = globalThis.fetch;
   Object.defineProperty(globalThis, 'performance', { value: { now: () => fakenow }, configurable: true });
   const responses = [];
-  globalThis.fetch = async () => {
+  const requestedurls = [];
+  globalThis.fetch = async (url) => {
+    requestedurls.push(String(url));
     const next = responses.shift();
     if (next === 'throw') throw new Error('offline');
     return { ok: true, json: async () => next };
@@ -537,7 +665,7 @@ test('live.js handles offline snapshot, recovery snap, non-finite positionms, an
     await live.polllivestate('normal', noop, noop);
     assert.equal(live.getlivedisplay(fakenow, 'title', 0).text, 'one two');
 
-    // gaps under 3s keep the previous line instead of flashing the note; >=3s shows the note
+    // gaps under 5s keep the previous line instead of flashing the note; >=5s shows the note
     responses.push({
       bootid: 1,
       seq: 5,
@@ -556,14 +684,40 @@ test('live.js handles offline snapshot, recovery snap, non-finite positionms, an
         wordsynced: false,
         paragraphs: [
           { startms: 500, endms: 2000, words: [{ text: 'short', timems: 500 }] },
-          { startms: 4000, endms: 5000, words: [{ text: 'next', timems: 4000 }] },
-          { startms: 9000, endms: 10000, words: [{ text: 'after', timems: 9000 }] },
+          { startms: 6000, endms: 7000, words: [{ text: 'next', timems: 6000 }] },
+          { startms: 13000, endms: 14000, words: [{ text: 'after', timems: 13000 }] },
         ],
       },
     });
     await live.polllivestate('normal', noop, noop);
     assert.equal(live.getlivedisplay(fakenow, 'note', 0).text, 'short');
-    assert.equal(live.getlivedisplay(fakenow + 3000, 'note', 0).single, true);
+    assert.equal(live.getlivedisplay(fakenow + 5000, 'note', 0).single, true);
+
+    // translation poll forwards tl query param and displays selected target code
+    responses.push({
+      bootid: 1,
+      seq: 6,
+      readms: 0,
+      precise: true,
+      hasplayer: true,
+      player: 'audacious',
+      status: 'Playing',
+      positionms: 1000,
+      durationms: 60000,
+      track: { id: 'h4', title: 'TL', artist: 'A', album: '' },
+      lyrics: {
+        status: 'ready',
+        source: 'embedded',
+        textmode: 'translation',
+        targetlang: 'id',
+        synced: true,
+        wordsynced: false,
+        paragraphs: [{ startms: 500, endms: 5000, words: [{ text: 'halo', timems: 500 }] }],
+      },
+    });
+    await live.polllivestate('translation', noop, noop, 'id');
+    assert.ok(requestedurls.at(-1).includes('mode=translation&tl=id'));
+    assert.equal(live.getlivedisplay(fakenow, 'note', 0).source, 'embedded · id');
   } finally {
     Object.defineProperty(globalThis, 'performance', { value: origperf, configurable: true });
     globalThis.fetch = origfetch;
@@ -613,6 +767,7 @@ test('server enforces Host/Origin/Sec-Fetch-Site/Content-Type, 413, localhost, a
     }
 
     assert.equal((await req('GET', '/api/state', { Host: `localhost:${port}` })).status, 200);
+    assert.equal((await req('GET', '/api/state?mode=translation&tl=id', { Host: `127.0.0.1:${port}` })).status, 200);
     assert.equal((await req('GET', '/api/state', { Host: `evil.example:${port}` })).status, 403);
     assert.equal((await req('GET', '/api/state', { Host: `127.0.0.1:${port}`, 'Sec-Fetch-Site': 'cross-site' })).status, 403);
     assert.equal((await req('GET', '/api/state', { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example' })).status, 403);
@@ -632,5 +787,51 @@ test('server enforces Host/Origin/Sec-Fetch-Site/Content-Type, 413, localhost, a
   } finally {
     child.kill('SIGTERM');
     await new Promise((r) => child.once('exit', r));
+  }
+});
+
+test('lyrics upgrades coarse sidecar to precise ttml and keeps precise sidecar ahead of line ttml', async () => {
+  const origfetch = globalThis.fetch;
+  const tmpdir = await fs.mkdtemp(path.join(os.tmpdir(), 'brtlyrics-test-'));
+  const coarseaudio = path.join(tmpdir, 'coarse.flac');
+  const preciseaudio = path.join(tmpdir, 'precise.flac');
+  await fs.writeFile(path.join(tmpdir, 'coarse.lrc'), '[00:09.00]one\n[00:11.00]two\n[00:17.00]three\n[00:20.00]four');
+  await fs.writeFile(path.join(tmpdir, 'precise.lrc'), '[00:09.42]one\n[00:11.18]two\n[00:16.75]three\n[00:20.13]four');
+
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('boidu.dev')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => ({
+          ttml: '<tt><body dur="60.000"><div><p begin="9.690" end="11.200">one</p><p begin="11.270" end="13.000">two</p><p begin="16.660" end="18.000">three</p><p begin="20.180" end="22.000">four</p></div></body></tt>',
+        }),
+      };
+    }
+    return { status: 404, ok: false, headers: new Headers() };
+  };
+
+  try {
+    const coarsetrack = { id: 'c1', title: 'Coarse', artist: 'Art', album: '', filepath: coarseaudio };
+    getlyricsfortrack(coarsetrack, 60000, true);
+    const coarseres = await waituntil(() => {
+      const r = getlyricsfortrack(coarsetrack, 60000, true);
+      return r.status === 'ready' ? r : null;
+    });
+    assert.equal(coarseres.source, 'ttml');
+    assert.equal(coarseres.paragraphs[0].startms, 9690);
+
+    const precisetrack = { id: 'p1', title: 'Precise', artist: 'Art', album: '', filepath: preciseaudio };
+    getlyricsfortrack(precisetrack, 60000, true);
+    const preciseres = await waituntil(() => {
+      const r = getlyricsfortrack(precisetrack, 60000, true);
+      return r.status === 'ready' ? r : null;
+    });
+    assert.equal(preciseres.source, 'sidecar');
+    assert.equal(preciseres.paragraphs[0].startms, 9420);
+  } finally {
+    globalThis.fetch = origfetch;
+    await fs.rm(tmpdir, { recursive: true, force: true });
   }
 });
