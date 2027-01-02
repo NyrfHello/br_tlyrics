@@ -254,7 +254,7 @@ function handlekeydown(event) {
     idlemodeindex = (idlemodeindex + 1) % idlemodes.length;
   } else if (key === 'l') {
     if (event.repeat) return;
-    if (forcedemo) return;
+    if (isusingdemo()) return;
     textmodeindex = (textmodeindex + 1) % textmodes.length;
     lastlyricblockkey = null;
     polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
@@ -267,6 +267,9 @@ function handlekeydown(event) {
     if (event.repeat) return;
     forcedemo = !forcedemo;
     handlepollupdate();
+    if (!forcedemo) {
+      polllivestate(activepollmode(), handlepollupdate, handlepolloffline);
+    }
   } else if (key === 'h') {
     if (event.repeat) return;
     togglehud();
